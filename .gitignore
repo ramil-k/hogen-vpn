@@ -1,19 +1,4 @@
 .env
 .deploy.env
-.last_xray_rotation
-.last_mtg_rotation
-.check_env
-mtg/config.toml
 telemt/config.toml
-xray/config.json
-ipsec/data/
-wireguard/wg0.conf
-wireguard/peer1.conf
-web/index.html
-web/.htpasswd
-rotate-api/target/
 /.idea/
-
-# Angular SSR POC
-ssr-poc/node_modules/
-ssr-poc/dist/

@@ -146,6 +146,8 @@ tls     = true            # FakeTLS (ee) mode only
 
 [general.links]
 show = []                 # suppress startup link logs; retrieve via management API instead
+public_host = "${SERVER_IP}"   # public VPS IP for generated tg:// proxy links
+public_port = ${MTG_PORT}      # host-mapped port (docker-compose 2083:443)
 
 [server]
 port = 443                # telemt always listens on 443 inside the container;
