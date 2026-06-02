@@ -6,8 +6,8 @@ This repository is an infrastructure-first deployment bundle for a self-hosted c
 
 1. **MTProxy** for Telegram-only traffic (domain-fronting obfuscation)
 2. **VLESS + Reality (Xray)** for full-device VPN traffic with TLS impersonation
-3. **Shadowsocks 2022** for full-device VPN traffic with wide client support
-4. **IKEv2/IPSec** for full-device VPN using the platform-native client on iOS, macOS, and Windows
+3. **IKEv2/IPSec** for full-device VPN using the platform-native client on iOS, macOS, and Windows
+4. **WireGuard** for full-device VPN with high throughput and official clients
 
 There is **no traditional backend application** in this project: no API server, no database, no package-managed frontend, and no build pipeline. The repository is mostly shell automation, container runtime configuration, and a static HTML template rendered with environment variables during deployment.
 
@@ -18,7 +18,7 @@ There is **no traditional backend application** in this project: no API server, 
 | `README.md` | High-level setup, protocol overview, and deployment instructions |
 | `docker-compose.yml` | Starts mtg, xray, and ipsec containers |
 | `generate-secrets.sh` | One-time secret/config generator for `.env`, `mtg/config.toml`, and `xray/config.json` |
-| `render-xray-config.sh` | Rebuilds `xray/config.json` from `.env` (VLESS+Reality + Shadowsocks inbounds) |
+| `render-xray-config.sh` | Rebuilds `xray/config.json` from `.env` (VLESS+Reality inbound) |
 | `render-credentials-page.sh` | Rebuilds the HTTPS credentials page from `.env` |
 | `rotate-reality-cover.sh` | Rotates VLESS cover domain, TLS-checks candidates, rewrites `.env`, reloads Xray |
 | `setup-nginx.sh` | Host-level setup: vhost, Certbot SSL, UFW, htpasswd, rotation timer |
@@ -28,8 +28,8 @@ There is **no traditional backend application** in this project: no API server, 
 | `.deploy.env.example` | Template for local deploy overrides (not synced to server) |
 | `setup.md` | Comprehensive server setup guide (Docker install through verification) |
 | `vless-setup.md` | Manual VLESS+Reality setup reference |
-| `user-manual.md` | End-user connection guide in Russian (all 4 protocols) |
-| `web/index.html.template` | Credentials page template rendered with `envsubst` (4 protocol cards) |
+| `user-manual.md` | End-user connection guide in Russian (MTProxy, VLESS+Reality, IKEv2) |
+| `web/index.html.template` | Credentials page template rendered with `envsubst` (protocol cards + status) |
 | `web/nginx-vhost.conf.template` | nginx vhost template rendered with `CREDENTIALS_DOMAIN` at setup time |
 | `web/nginx.conf` | Standalone nginx config for an optional containerized web mode |
 | `web/entrypoint.sh` | Entrypoint for the optional standalone web container mode |
@@ -53,14 +53,15 @@ flowchart TD
     R --> D
     S --> D
     E --> J[MTProxy container — port 2083]
-    F --> K[Xray container — VLESS port 8443, SS port 8388]
+    F --> K[Xray container — VLESS port 8443]
     D --> L[IKEv2/IPSec container — ports 500/4500 UDP]
+    D --> W[WireGuard container — port 51820 UDP]
 
     M[Browser user] -->|HTTPS 443| I
     N[Telegram client] -->|TCP 2083| J
     O[VLESS client] -->|TCP 8443| K
-    P[Shadowsocks client] -->|TCP+UDP 8388| K
-    Q[IKEv2 client] -->|UDP 500/4500| L
+    P[IKEv2 client] -->|UDP 500/4500| L
+    Q[WireGuard client] -->|UDP 51820| W
 ```
 
 ## Runtime architecture
@@ -71,19 +72,35 @@ The standard deployment relies on the VPS host for the following:
 
 - **nginx** as the HTTPS web server for the credentials page
 - **Certbot** to provision and inject TLS configuration into the nginx vhost
-- **ufw** to open all required ports (80, 443, 2083, 8388, 8443, 500/udp, 4500/udp)
+- **ufw** to open all required ports (80, 443, 2083, 8443, 500/udp, 4500/udp, 51820/udp)
 - **systemd timers** (`vpn-reality-cover-rotate.timer`, `vpn-mtg-rotate.timer`) to run the respective rotation scripts every 120 minutes
 - **filesystem storage** for generated secrets, rendered HTML, and the htpasswd file
 
 ### 2. Containerized services
 
-`docker-compose.yml` defines three long-running services:
+`docker-compose.yml` defines long-running VPN services plus optional monitoring:
 
 | Service | Image | Host port(s) | Role |
 | --- | --- | --- | --- |
-| `mtg` | `nineseconds/mtg:2` | `2083 → 3128` | Telegram MTProxy with domain-fronting secret |
-| `xray` | `ghcr.io/xtls/xray-core:26.3.27` | `8443`, `8388 tcp+udp` | VLESS+Reality inbound (8443) + Shadowsocks 2022 inbound (8388) |
+| `mtg` / `telemt` | `nineseconds/mtg:2` / `ghcr.io/telemt/telemt` | `2083` | Telegram MTProxy with FakeTLS cover-domain rotation |
+| `xray` | `ghcr.io/xtls/xray-core:26.3.27` | `127.0.0.1:8443` (TCP) + `expose 8080` | VLESS+Reality inbound (port 8443) + VLESS+WS CDN inbound (port 8080, docker-internal) |
 | `ipsec` | `hwdsl2/ipsec-vpn-server` | `500/udp`, `4500/udp` | IKEv2/IPSec with EAP auth, `VPN_IKEV2_ONLY=yes` |
+| `wireguard` | `ghcr.io/amnezia-vpn/amneziawg-docker` | `$WG_PORT/udp` | AmneziaWG — WireGuard with junk-packet anti-fingerprint layer |
+| `hysteria2` | `ghcr.io/apernet/hysteria:app-latest` | `443/udp` | Hysteria2 — QUIC/HTTP3 masquerade tunnel |
+| `cloudflared` | `cloudflare/cloudflared:latest` | *(none — outbound tunnel)* | Cloudflare Zero Trust tunnel — routes VLESS+WS from CF CDN to xray:8080 |
+
+**Port topology:**
+
+| Port | Proto | Handler | Notes |
+| --- | --- | --- | --- |
+| 443 | TCP | nginx stream (SNI routing) | SNI=XRAY_SNI → xray:8443 · all else → vhost:8444 (credentials page) |
+| 443 | UDP | hysteria2 container | Hysteria2 QUIC — independent of TCP 443 |
+| 8443 | TCP | xray (docker-internal) | VLESS+Reality inbound; localhost-only bind |
+| 8080 | TCP | xray (docker-internal) | VLESS+WS CDN inbound; docker network only (`expose`, not `ports`) |
+| 8444 | TCP | nginx vhost (127.0.0.1) | Credentials HTTPS page — only reachable via nginx SNI passthrough |
+| 2083 | TCP | mtg / telemt | MTProxy |
+| 500/4500 | UDP | ipsec | IKEv2/IPSec |
+| $WG_PORT | UDP | amneziawg | AmneziaWG (default 51820) |
 
 All containers use:
 
@@ -93,9 +110,9 @@ All containers use:
 
 The `ipsec` container reads credentials from docker-compose's automatic `.env` interpolation (`${IKE_PSK}`, `${IKE_USER}`, `${IKE_PASSWORD}`). On first start it generates PKI into `./ipsec/data/`.
 
-The `xray` container serves **two inbounds** from a single config:
-- VLESS+Reality on `8443` with `xtls-rprx-vision` flow and TLS impersonation
-- Shadowsocks 2022 on `8388` with `2022-blake3-aes-256-gcm` cipher
+The `xray` container serves two inbounds:
+- **VLESS+Reality** on `8443` with `xtls-rprx-vision` flow and TLS impersonation (only reachable via nginx SNI routing on port 443)
+- **VLESS+WS** on `8080` with no TLS, path `/vpn` — docker-internal only; fronted by the `cloudflared` container (profile: cftunnel)
 
 ### 3. Optional standalone web mode
 
@@ -126,13 +143,6 @@ The `xray` container serves **two inbounds** from a single config:
 4. Client requires: UUID, public key, short ID, SNI, `fp=chrome`
 5. The VLESS URI is rendered into the credentials page (QR + copyable link)
 
-### Shadowsocks 2022 flow
-
-1. VPN client connects to **8388** (TCP or UDP)
-2. Xray accepts Shadowsocks with `2022-blake3-aes-256-gcm` — a 32-byte base64 key
-3. Client requires: server IP, port 8388, method, password
-4. The SS URI (`ss://...`) is rendered into the credentials page (QR + copyable link)
-
 ### IKEv2/IPSec flow
 
 1. IKE negotiation on **500/udp** (or **4500/udp** for NAT traversal)
@@ -161,7 +171,7 @@ The live configuration is produced on the server by `generate-secrets.sh`:
 | --- | --- | --- |
 | `.env` | `generate-secrets.sh` | Central variable store — all credentials for all protocols |
 | `mtg/config.toml` | `generate-secrets.sh` | MTG runtime configuration |
-| `xray/config.json` | `generate-secrets.sh` / `render-xray-config.sh` | Xray runtime (VLESS + SS inbounds) |
+| `xray/config.json` | `generate-secrets.sh` / `render-xray-config.sh` | Xray runtime (VLESS + Reality inbound) |
 | `/var/www/vpn/index.html` | `setup-nginx.sh` / `render-credentials-page.sh` | Rendered credentials page |
 | `/etc/nginx/htpasswd-vpn` | `setup-nginx.sh` | HTTP Basic Auth credential file |
 | `ipsec/data/` | `ipsec` container on first start | IKEv2 PKI, CA cert, client profile |
@@ -176,9 +186,9 @@ These generated files are intentionally gitignored.
 | MTProxy | `MTG_SECRET`, `MTG_PORT`, `MTG_LINK` |
 | VLESS+Reality | `XRAY_UUID`, `XRAY_PRIVATE_KEY`, `XRAY_PUBLIC_KEY`, `XRAY_SHORT_ID`, `XRAY_SNI`, `XRAY_DEST`, `VLESS_URI` |
 | Rotation | `XRAY_COVER_DOMAINS` (35-domain pool), `XRAY_ROTATE_MINS` (default: 120) |
-| Shadowsocks | `SS_METHOD`, `SS_PORT`, `SS_PASSWORD`, `SS_URI` |
 | IKEv2 | `IKE_PSK`, `IKE_USER`, `IKE_PASSWORD` |
-| Credentials page | `PAGE_USER`, `PAGE_PASSWORD`, `CREDENTIALS_DOMAIN`, `CREDENTIALS_WEBROOT` |
+| WireGuard | `WG_PORT`, `WG_SERVER_PUBLIC_KEY`, `WG_CLIENT_PRIVATE_KEY`, `WG_CLIENT_PUBLIC_KEY`, `WG_PSK`, `WG_CLIENT_IP` |
+| Credentials page | `PAGE_TOKEN`, `CREDENTIALS_DOMAIN`, `CREDENTIALS_WEBROOT` |
 
 ### `.env` rewrite invariant
 
@@ -195,7 +205,7 @@ The rotation mechanism runs every 120 minutes via `vpn-reality-cover-rotate.time
 5. If no candidate passes TLS check: **aborts** (does not silently fall back to old domain)
 6. Atomically rewrites `.env`, re-renders `xray/config.json` and `index.html`, restarts `xray`
 
-Shadowsocks and IKEv2 are not affected by rotation.
+IKEv2 and WireGuard are not affected by rotation.
 
 ## Web layer architecture
 
@@ -212,8 +222,8 @@ Shadowsocks and IKEv2 are not affected by rotation.
 
 1. **MTProxy card** — `tg://` button, server/port/secret fields
 2. **VLESS card** — QR code, VLESS URI, app links, manual fields (UUID, public key, short ID, SNI, port)
-3. **Shadowsocks card** — QR code, SS URI, manual fields (server, port, method, password)
-4. **IKEv2 card** — server, login, password, PSK, client profile export instructions
+3. **IKEv2 card** — server, login, password, PSK, client profile export instructions
+4. **WireGuard card** — QR code, downloadable `.conf`, manual tunnel parameters
 
 ### envsubst scope
 
@@ -221,7 +231,7 @@ Both `render-credentials-page.sh` and `web/entrypoint.sh` use an explicit variab
 ```
 ${SERVER_IP}${MTG_PORT}${MTG_SECRET}${MTG_LINK}${XRAY_UUID}${XRAY_PUBLIC_KEY}
 ${XRAY_SHORT_ID}${XRAY_SNI}${VLESS_URI}${XRAY_ROTATION_MESSAGE}
-${SS_URI}${SS_PORT}${SS_METHOD}${SS_PASSWORD}${IKE_PSK}${IKE_USER}${IKE_PASSWORD}
+${IKE_PSK}${IKE_USER}${IKE_PASSWORD}
 ```
 This explicit list prevents `envsubst` from clobbering nginx's own `$uri`, `$host`, etc.
 
@@ -264,12 +274,11 @@ Any new credential variable must be added to the envsubst list in **both** files
 - MTProxy and Xray consume config files as read-only mounts
 - TLS via Certbot for the credentials page
 - VLESS+Reality — TLS impersonation; no fingerprint from a self-signed cert
-- Shadowsocks 2022 — AEAD encryption with modern cipher
 - IKEv2 — PKI-backed, `VPN_IKEV2_ONLY=yes` enforces IKEv2 (not older IPSec modes)
 
 ### Security boundaries
 
-The credentials page aggregates all protocol secrets. Anyone with access can recover MTProxy secret, VLESS parameters, Shadowsocks password, and IKEv2 credentials. That makes it a high-value operational surface even though it is statically served.
+The credentials page aggregates all protocol secrets. Anyone with access can recover MTProxy secret, VLESS parameters, IKEv2 credentials, and WireGuard keys. That makes it a high-value operational surface even though it is statically served.
 
 ### Known limitations
 
@@ -281,7 +290,7 @@ The credentials page aggregates all protocol secrets. Anyone with access can rec
 ## Architectural strengths
 
 1. **Simple operating model** — minimal moving parts, no app backend
-2. **Clear protocol separation** — MTProxy (Telegram), VLESS+Reality (stealth VPN), Shadowsocks (broad compat), IKEv2 (native client)
+2. **Clear protocol separation** — MTProxy (Telegram), VLESS+Reality (stealth VPN), IKEv2 (native client), WireGuard (high-throughput tunnel)
 3. **Cover domain diversity** — 35-domain rotation pool (20 international + 15 Russian) with TLS availability check prevents fingerprinting
 4. **Low maintenance surface** — no build system, database, or application runtime to patch
 5. **Good secret hygiene in git** — all generated files excluded from version control and rsync deploys

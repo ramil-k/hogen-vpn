@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# setup-xray.sh — generate VLESS+Reality and Shadowsocks 2022 credentials.
+# setup-xray.sh — generate VLESS+Reality credentials.
 #
 # Writes:
 #   xray/config.json        — Xray server config (via render-xray-config.sh)
-#   .env                    — XRAY_* and SS_* variables
+#   .env                    — XRAY_* variables
 #
 # Usage:
 #   ./setup-xray.sh <SERVER_IP> [REALITY_COVER_DOMAIN]
@@ -20,6 +20,8 @@ source "${SCRIPT_DIR}/lib/log.sh"
 source "${SCRIPT_DIR}/lib/env.sh"
 # shellcheck source=lib/cover-domains.sh
 source "${SCRIPT_DIR}/lib/cover-domains.sh"
+# shellcheck source=lib/reality-cover.sh
+source "${SCRIPT_DIR}/lib/reality-cover.sh"
 
 FORCE=false
 SERVER_IP=""
@@ -76,7 +78,8 @@ XRAY_PRIVATE_KEY=$(echo "$XRAY_KEYPAIR" | awk -F': *' '/^PrivateKey:|^Private ke
 XRAY_PUBLIC_KEY=$(echo  "$XRAY_KEYPAIR" | awk -F': *' '/Password \(PublicKey\):|^Public key:/{print $2; exit}')
 XRAY_SHORT_ID=$(openssl rand -hex 8)
 
-# Cover domain selection — prepend user-supplied domain to pool if not already present
+# Cover domain selection — validate an explicit domain, otherwise pick a
+# reachable candidate from the shared pool.
 if [[ -n "$REALITY_COVER_DOMAIN" ]]; then
   XRAY_SNI="${REALITY_COVER_DOMAIN#https://}"
   XRAY_SNI="${XRAY_SNI#http://}"
@@ -87,8 +90,18 @@ if [[ -n "$REALITY_COVER_DOMAIN" ]]; then
     [[ "$_D" == "$XRAY_SNI" ]] && { DOMAIN_IN_POOL=true; break; }
   done
   [[ "$DOMAIN_IN_POOL" == true ]] || COVER_DOMAINS=("$XRAY_SNI" "${COVER_DOMAINS[@]}")
+  if ! check_domain_tls "$XRAY_SNI"; then
+    log_error "Requested REALITY cover domain is unreachable from this server: ${XRAY_SNI}"
+    exit 1
+  fi
 else
-  XRAY_SNI="${COVER_DOMAINS[$RANDOM % ${#COVER_DOMAINS[@]}]}"
+  XRAY_SNI="$(pick_reachable_cover_domain "" "${COVER_DOMAINS[@]}")" || {
+    if [[ -n "${FAILED_COVER_DOMAINS[*]:-}" ]]; then
+      log_warn "TLS check failed for: ${FAILED_COVER_DOMAINS[*]}"
+    fi
+    log_error "No reachable REALITY cover domain found in pool"
+    exit 1
+  }
 fi
 
 [[ -n "$XRAY_SNI" && -n "$XRAY_PRIVATE_KEY" && -n "$XRAY_PUBLIC_KEY" ]] || {
@@ -99,17 +112,12 @@ fi
 XRAY_COVER_DOMAINS=$(IFS=,; echo "${COVER_DOMAINS[*]}")
 XRAY_ROTATE_MINS=120
 XRAY_DEST="${XRAY_SNI}:443"
-VLESS_URI="vless://${XRAY_UUID}@${SERVER_IP}:8443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${XRAY_SNI}&fp=chrome&pbk=${XRAY_PUBLIC_KEY}&sid=${XRAY_SHORT_ID}&type=tcp#VPN"
-
-# ── Shadowsocks 2022 credentials ─────────────────────────────────────────────
-
-log_info "Generating Shadowsocks 2022 credentials..."
-
-SS_METHOD="2022-blake3-aes-256-gcm"
-SS_PORT=8388
-SS_PASSWORD=$(openssl rand -base64 32 | tr -d '\n')
-SS_USERINFO=$(printf '%s:%s' "$SS_METHOD" "$SS_PASSWORD" | openssl base64 -A | tr '+/' '-_' | tr -d '=')
-SS_URI="ss://${SS_USERINFO}@${SERVER_IP}:${SS_PORT}#SS-VPN"
+# When nginx stream SNI routing is active (default), VLESS lives on port 443.
+# The stream block pre-reads SNI and forwards matching connections to Xray on 8443.
+# Clients connect to 443, so the URI must use 443, not 8443.
+XRAY_VLESS_PORT=443
+[[ "${XRAY_USE_NGINX_STREAM:-true}" == "false" ]] && XRAY_VLESS_PORT=8443
+VLESS_URI="vless://${XRAY_UUID}@${SERVER_IP}:${XRAY_VLESS_PORT}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${XRAY_SNI}&fp=chrome&pbk=${XRAY_PUBLIC_KEY}&sid=${XRAY_SHORT_ID}&type=tcp#VPN"
 
 # ── Write to .env ─────────────────────────────────────────────────────────────
 
@@ -123,13 +131,9 @@ env_write XRAY_DEST         "$XRAY_DEST"
 env_write XRAY_COVER_DOMAINS "$XRAY_COVER_DOMAINS"
 env_write XRAY_ROTATE_MINS  "$XRAY_ROTATE_MINS"
 env_write VLESS_URI         "$VLESS_URI"
-env_write SS_METHOD         "$SS_METHOD"
-env_write SS_PORT           "$SS_PORT"
-env_write SS_PASSWORD       "$SS_PASSWORD"
-env_write SS_URI            "$SS_URI"
 
 # ── Generate xray/config.json ─────────────────────────────────────────────────
 
 "${SCRIPT_DIR}/render-xray-config.sh"
 
-log_ok "VLESS+Reality+Shadowsocks configured (SNI: ${XRAY_SNI})"
+log_ok "VLESS+Reality configured (SNI: ${XRAY_SNI})"

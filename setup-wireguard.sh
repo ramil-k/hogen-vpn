@@ -79,6 +79,18 @@ if [[ "$UPDATE_CONFIG" == true ]]; then
     exit 1
   }
   log_info "Updating WireGuard configs from existing keys (no key regeneration)..."
+  # Read AmneziaWG junk params; generate if missing (upgrade from plain WireGuard).
+  AWG_JC=$(_lk AWG_JC); AWG_JMIN=$(_lk AWG_JMIN); AWG_JMAX=$(_lk AWG_JMAX)
+  AWG_H1=$(_lk AWG_H1); AWG_H2=$(_lk AWG_H2); AWG_H3=$(_lk AWG_H3); AWG_H4=$(_lk AWG_H4)
+  if [[ -z "$AWG_JC" ]]; then
+    log_info "AWG junk params not found in .env — generating (upgrade path)..."
+    AWG_JC=$(( (RANDOM % 10) + 3 ))   # 3–12
+    AWG_JMIN=50; AWG_JMAX=1000
+    AWG_H1=$(python3 -c "import secrets; print(secrets.randbelow(2**32-1)+1)")
+    AWG_H2=$(python3 -c "import secrets; print(secrets.randbelow(2**32-1)+1)")
+    AWG_H3=$(python3 -c "import secrets; print(secrets.randbelow(2**32-1)+1)")
+    AWG_H4=$(python3 -c "import secrets; print(secrets.randbelow(2**32-1)+1)")
+  fi
 
 elif [[ "$FORCE" == false ]] && [[ -f "${SCRIPT_DIR}/.env" ]] \
     && grep -qE '^WG_SERVER_PUBLIC_KEY=' "${SCRIPT_DIR}/.env"; then
@@ -111,6 +123,15 @@ else
     log_error "Failed to generate WireGuard credentials"
     exit 1
   }
+  # Generate AmneziaWG junk params — must match EXACTLY on server + client.
+  # Jc = junk packet count before each handshake (3–12 recommended).
+  # H1–H4 replace WireGuard's fixed 0x01–0x04 magic header bytes that TSPU fingerprints.
+  AWG_JC=$(( (RANDOM % 10) + 3 ))   # 3–12
+  AWG_JMIN=50; AWG_JMAX=1000
+  AWG_H1=$(python3 -c "import secrets; print(secrets.randbelow(2**32-1)+1)")
+  AWG_H2=$(python3 -c "import secrets; print(secrets.randbelow(2**32-1)+1)")
+  AWG_H3=$(python3 -c "import secrets; print(secrets.randbelow(2**32-1)+1)")
+  AWG_H4=$(python3 -c "import secrets; print(secrets.randbelow(2**32-1)+1)")
 fi
 
 # ── Write server config ───────────────────────────────────────────────────────
@@ -144,6 +165,15 @@ cat > "${SCRIPT_DIR}/wireguard/wg0.conf" <<EOF
 PrivateKey   = ${WG_SERVER_PRIVATE}
 Address      = 10.13.13.1/24
 ListenPort   = ${WG_PORT}
+# AmneziaWG obfuscation params — H1-H4 replace WireGuard's fixed magic bytes.
+# Must be IDENTICAL on server and all clients.
+Jc           = ${AWG_JC}
+Jmin         = ${AWG_JMIN}
+Jmax         = ${AWG_JMAX}
+H1           = ${AWG_H1}
+H2           = ${AWG_H2}
+H3           = ${AWG_H3}
+H4           = ${AWG_H4}
 MTU          = 1420
 SaveConfig   = false
 PostUp       = iptables -A FORWARD -i %i -j ACCEPT; iptables -A FORWARD -o %i -j ACCEPT; iptables -t nat -A POSTROUTING -s 10.13.13.0/24 -o eth0 -j MASQUERADE; iptables -t nat -A PREROUTING -i %i -p udp --dport 53 -j DNAT --to 1.1.1.1; iptables -t nat -A PREROUTING -i %i -p tcp --dport 53 -j DNAT --to 1.1.1.1; true
@@ -165,6 +195,14 @@ cat > "${SCRIPT_DIR}/wireguard/peer1.conf" <<EOF
 PrivateKey = ${WG_CLIENT_PRIVATE}
 Address    = ${WG_CLIENT_IP}/24
 DNS        = 10.13.13.1
+# AmneziaWG obfuscation — must match server values exactly.
+Jc         = ${AWG_JC}
+Jmin       = ${AWG_JMIN}
+Jmax       = ${AWG_JMAX}
+H1         = ${AWG_H1}
+H2         = ${AWG_H2}
+H3         = ${AWG_H3}
+H4         = ${AWG_H4}
 MTU        = 1420
 
 [Peer]
@@ -187,6 +225,13 @@ env_write WG_CLIENT_PRIVATE_KEY  "$WG_CLIENT_PRIVATE"
 env_write WG_CLIENT_PUBLIC_KEY   "$WG_CLIENT_PUBLIC"
 env_write WG_PSK                 "$WG_PSK"
 env_write WG_CLIENT_IP           "$WG_CLIENT_IP"
+env_write AWG_JC                 "$AWG_JC"
+env_write AWG_JMIN               "$AWG_JMIN"
+env_write AWG_JMAX               "$AWG_JMAX"
+env_write AWG_H1                 "$AWG_H1"
+env_write AWG_H2                 "$AWG_H2"
+env_write AWG_H3                 "$AWG_H3"
+env_write AWG_H4                 "$AWG_H4"
 
 if [[ "$UPDATE_CONFIG" == true ]]; then
   log_ok "WireGuard configs updated (keys unchanged)."

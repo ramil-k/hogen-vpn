@@ -8,7 +8,7 @@ MTProxy is the only mandatory service. All other protocols and the monitoring st
 
 | Profile | Services | Default |
 |---|---|---|
-| `xray` | VLESS + Reality, Shadowsocks 2022 | enabled |
+| `xray` | VLESS + Reality | enabled |
 | `ikev2` | IKEv2 / IPSec | enabled |
 | `wireguard` | WireGuard + WGDashboard | enabled |
 | `monitoring` | Prometheus, cAdvisor, Grafana | enabled |
@@ -59,7 +59,6 @@ After ordering, also open the firewall in the hosting control panel (if present 
 | 80, 443 | TCP | nginx / Let's Encrypt | always |
 | 2083 | TCP | MTProxy | always |
 | 8443 | TCP | VLESS + Reality | `xray` profile |
-| 8388 | TCP + UDP | Shadowsocks | `xray` profile |
 | 500 | UDP | IKEv2 | `ikev2` profile |
 | 4500 | UDP | IKEv2 NAT-T | `ikev2` profile |
 | **51820** | **UDP** | **WireGuard** | `wireguard` profile |
@@ -301,15 +300,6 @@ Test from a client: import the VLESS URI or QR from the credentials page.
 # Verify NTP is synced (Reality requires timestamp accuracy)
 timedatectl status | grep "NTP synchronized"
 ```
-
-### Shadowsocks
-
-```bash
-ss -tlnp | grep 8388
-ss -ulnp | grep 8388
-```
-
-Import the `ss://` URI from the credentials page into v2rayNG or Shadowrocket.
 
 ### IKEv2
 

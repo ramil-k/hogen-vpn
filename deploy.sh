@@ -41,7 +41,7 @@ if ssh "${SSH_OPTS[@]}" "$DEPLOY_HOST" "test -f ${DEPLOY_REMOTE_DIR}/.env" 2>/de
   ssh "${SSH_OPTS[@]}" "$DEPLOY_HOST" \
     "cd ${DEPLOY_REMOTE_DIR} && grep -q '^XRAY_UUID=' .env 2>/dev/null && ./render-xray-config.sh || true"
   ssh "${SSH_OPTS[@]}" "$DEPLOY_HOST" \
-    "cd ${DEPLOY_REMOTE_DIR} && ./render-credentials-page.sh && sudo ./render-nginx-vhost.sh"
+    "cd ${DEPLOY_REMOTE_DIR} && ./render-credentials-page.sh && sudo ./render-nginx-vhost.sh && sudo ./render-nginx-stream.sh"
 
   log_info "Restarting containers..."
   ssh "${SSH_OPTS[@]}" "$DEPLOY_HOST" "cd ${DEPLOY_REMOTE_DIR} && docker compose up -d --force-recreate"

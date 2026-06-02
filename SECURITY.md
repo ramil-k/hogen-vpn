@@ -65,7 +65,7 @@ add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" alway
 ### S4 — `xray/config.json` and `mtg/config.toml` world-readable
 
 **Files:** `render-xray-config.sh`, `generate-secrets.sh`  
-**Impact:** Both files were written with the process umask (typically 0022, resulting in 0644 permissions). `xray/config.json` contains `XRAY_PRIVATE_KEY` and `SS_PASSWORD`. Any local user on the VPS could read both files.
+**Impact:** Both files were written with the process umask (typically 0022, resulting in 0644 permissions). `xray/config.json` contains `XRAY_PRIVATE_KEY`. Any local user on the VPS could read both files.
 
 **Fix applied:** `chmod 600` is now called on both files immediately after creation. `chmod 600 .env` is also enforced at generation time. Test 11 asserts `xray/config.json` permissions = 600.
 
@@ -127,7 +127,7 @@ add_header Strict-Transport-Security "max-age=63072000; includeSubDomains" alway
 ### S10 — `set -a` exports private key material to child process environment
 
 **Files:** `rotate-reality-cover.sh`, `render-xray-config.sh`, `render-credentials-page.sh`  
-**Impact:** Loading `.env` with `set -a; source .env; set +a` exports `XRAY_PRIVATE_KEY`, `SS_PASSWORD`, `IKE_PSK`, and `PAGE_PASSWORD` as environment variables. All child processes (including `docker compose`, `curl`, `envsubst`) inherit these variables. On Linux, process environment is visible in `/proc/<pid>/environ` to the process owner and root.
+**Impact:** Loading `.env` with `set -a; source .env; set +a` exports `XRAY_PRIVATE_KEY`, `IKE_PSK`, and `PAGE_PASSWORD` as environment variables. All child processes (including `docker compose`, `curl`, `envsubst`) inherit these variables. On Linux, process environment is visible in `/proc/<pid>/environ` to the process owner and root.
 
 **Recommendation:** Source `.env` in a subshell that passes only required variables to each subprocess, rather than exporting everything globally. This is architecturally significant and would require refactoring the sourcing pattern across all scripts.
 

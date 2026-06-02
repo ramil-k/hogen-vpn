@@ -73,6 +73,7 @@ NEW_DOMAIN_HEX=$(python3 -c \
   "$NEXT")
 NEW_SECRET="ee${RAW_KEY}${NEW_DOMAIN_HEX}"
 NEW_LINK="https://t.me/proxy?server=${SERVER_IP}&port=${MTG_PORT}&secret=${NEW_SECRET}"
+NEW_443_LINK="https://t.me/proxy?server=${SERVER_IP}&port=443&secret=${NEW_SECRET}"
 
 # Restart telemt to pick up the new tls_domain
 docker compose -f "${SCRIPT_DIR}/docker-compose.yml" restart telemt >/dev/null
@@ -81,10 +82,11 @@ docker compose -f "${SCRIPT_DIR}/docker-compose.yml" restart telemt >/dev/null
 TMP_ENV=$(mktemp "${ENV_FILE}.XXXXXX")
 chmod 600 "$TMP_ENV"
 trap 'rm -f "$TMP_ENV"' EXIT
-grep -v -E '^(MTG_COVER_DOMAIN|MTG_SECRET|MTG_LINK)=' "$ENV_FILE" > "$TMP_ENV"
-printf 'MTG_COVER_DOMAIN=%s\n'   "$NEXT"       >> "$TMP_ENV"
-printf 'MTG_SECRET=%s\n'         "$NEW_SECRET" >> "$TMP_ENV"
-printf 'MTG_LINK="%s"\n'         "$NEW_LINK"   >> "$TMP_ENV"
+grep -v -E '^(MTG_COVER_DOMAIN|MTG_SECRET|MTG_LINK|MTG_443_LINK)=' "$ENV_FILE" > "$TMP_ENV"
+printf 'MTG_COVER_DOMAIN=%s\n'   "$NEXT"           >> "$TMP_ENV"
+printf 'MTG_SECRET=%s\n'         "$NEW_SECRET"      >> "$TMP_ENV"
+printf 'MTG_LINK="%s"\n'         "$NEW_LINK"        >> "$TMP_ENV"
+printf 'MTG_443_LINK="%s"\n'     "$NEW_443_LINK"    >> "$TMP_ENV"
 mv "$TMP_ENV" "$ENV_FILE"
 
 "${SCRIPT_DIR}/render-credentials-page.sh" "${CREDENTIALS_WEBROOT:-/var/www/vpn}"

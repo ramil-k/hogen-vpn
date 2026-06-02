@@ -1,12 +1,11 @@
 # hogen-vpn
 
-Self-hosted censorship bypass stack — five protocols in one deployment.
+Self-hosted censorship bypass stack — four protocols in one deployment.
 
 | Protocol | Transport | Use case |
 |---|---|---|
 | **MTProxy** | TCP 2083 | Telegram-only, built into Telegram |
 | **VLESS+Reality** | TCP 8443 | Full VPN for all traffic, highest stealth |
-| **Shadowsocks 2022** | TCP+UDP 8388 | Full VPN, wide client support |
 | **IKEv2/IPSec** | UDP 500+4500 | Native client on iOS, macOS, Windows |
 | **WireGuard** | UDP 51820 | Fast, modern VPN, official clients on all platforms |
 
@@ -15,7 +14,7 @@ A password-protected HTTPS credentials page shows QR codes, connection URIs, and
 ## How it works
 
 - **MTProxy** ([mtg v2](https://github.com/9seconds/mtg)) runs in Docker, obfuscates Telegram traffic to look like HTTPS to a real domain.
-- **Xray** ([xray-core v26.3.27](https://github.com/XTLS/Xray-core)) serves two inbounds from one container: VLESS+Reality on 8443 (impersonates a real TLS site) and Shadowsocks 2022 on 8388.
+- **Xray** ([xray-core v26.3.27](https://github.com/XTLS/Xray-core)) serves VLESS+Reality on 8443 (impersonates a real TLS site).
 - **IKEv2** ([hwdsl2/ipsec-vpn-server](https://github.com/hwdsl2/docker-ipsec-vpn-server)) runs in Docker with `VPN_IKEV2_ONLY=yes` — accepts EAP (username/password) auth, no client app required on iOS/macOS/Windows.
 - **WireGuard** ([linuxserver/wireguard](https://github.com/linuxserver/docker-wireguard)) runs in Docker on UDP 51820. Keys and a ready-to-use client `.conf` file are generated at setup time and shown on the credentials page as a scannable QR code and a downloadable file.
 - **nginx** (host) serves a password-protected HTTPS page at your domain with all connection details.
@@ -125,7 +124,7 @@ The VLESS+Reality `sni`/`dest` pair rotates every **120 minutes** via `vpn-reali
 2. Regenerates `mtg/config.toml` with the new secret
 3. Atomically rewrites `.env` and re-renders the credentials page, then restarts MTProxy
 
-After Xray rotation, **previously imported VLESS profiles stop working** because the SNI changed. Users must reopen the credentials page and re-import the link or QR code. Shadowsocks and IKEv2 are unaffected by rotation.
+After Xray rotation, **previously imported VLESS profiles stop working** because the SNI changed. Users must reopen the credentials page and re-import the link or QR code. IKEv2 is unaffected by rotation.
 
 After MTProxy rotation, users must re-add the proxy in Telegram using the updated `tg://` link.
 
@@ -138,7 +137,6 @@ Set `XRAY_ROTATE_MINS=0` or `MTG_ROTATE_MINS=0` (and rerun `./setup-nginx.sh`) t
 | 80, 443 | TCP | nginx (credentials page + Let's Encrypt) |
 | 2083 | TCP | MTProxy (Telegram) |
 | 8443 | TCP | VLESS+Reality (full VPN) |
-| 8388 | TCP+UDP | Shadowsocks 2022 |
 | 500 | UDP | IKEv2/IPSec (ISAKMP) |
 | 4500 | UDP | IKEv2/IPSec (NAT-T) |
 | 51820 | UDP | WireGuard |
@@ -156,16 +154,6 @@ Set `XRAY_ROTATE_MINS=0` or `MTG_ROTATE_MINS=0` (and rerun `./setup-nginx.sh`) t
 | macOS | [Hiddify](https://github.com/hiddify/hiddify-app) |
 
 Import via VLESS URI or QR code from the credentials page.
-
-**Shadowsocks 2022** (cipher: `2022-blake3-aes-256-gcm`):
-| Platform | App |
-|---|---|
-| Android | v2rayNG · [Shadowsocks Android](https://github.com/shadowsocks/shadowsocks-android) |
-| iPhone | Shadowrocket · Potatso Lite |
-| Windows | v2rayN |
-| macOS | Hiddify |
-
-Import via SS URI or QR code from the credentials page.
 
 **IKEv2/IPSec** — no extra app needed on most platforms:
 | Platform | How to connect |
@@ -190,7 +178,7 @@ The credentials page shows a scannable QR code and a **Download wg-client.conf**
 
 ```
 generate-secrets.sh         — one-time setup: creates .env, mtg/config.toml, xray/config.json, wireguard/wg0.conf, wireguard/peer1.conf
-render-xray-config.sh       — rebuilds xray/config.json from .env (VLESS + Shadowsocks inbounds)
+render-xray-config.sh       — rebuilds xray/config.json from .env (VLESS + Reality inbound)
 render-credentials-page.sh  — rebuilds the HTTPS credentials page from .env
 rotate-reality-cover.sh     — rotates VLESS cover domain, TLS-checks candidates, reloads Xray
 setup-nginx.sh              — nginx vhost, Certbot SSL, UFW rules, rotation timer install
@@ -222,7 +210,6 @@ Generated files (gitignored): `.env`, `mtg/config.toml`, `xray/config.json`, `ip
 | `XRAY_COVER_DOMAINS` | Comma-separated rotation pool (35 domains) |
 | `XRAY_ROTATE_MINS` | Rotation interval in minutes (`0` = disabled, default `120`) |
 | `VLESS_URI` | Full VLESS connection URI |
-| `SS_METHOD`, `SS_PORT`, `SS_PASSWORD`, `SS_URI` | Shadowsocks 2022 credentials |
 | `IKE_PSK`, `IKE_USER`, `IKE_PASSWORD` | IKEv2 credentials |
 | `WG_PORT` | WireGuard listen port (default `51820`) |
 | `WG_SERVER_PUBLIC_KEY` | WireGuard server public key |

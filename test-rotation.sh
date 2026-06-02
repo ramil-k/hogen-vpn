@@ -21,14 +21,19 @@ report() {
   fi
 }
 
+perm_of() {
+  stat -f '%Lp' "$1" 2>/dev/null || stat -c '%a' "$1" 2>/dev/null || echo "unknown"
+}
+
 # ---------------------------------------------------------------------------
 # Setup: copy project into temp dir and create a mock .env
 # ---------------------------------------------------------------------------
 cp "$SCRIPT_DIR/render-xray-config.sh" "$WORK_DIR/"
 cp "$SCRIPT_DIR/render-credentials-page.sh" "$WORK_DIR/"
+cp "$SCRIPT_DIR/setup-xray.sh" "$WORK_DIR/"
 cp -r "$SCRIPT_DIR/lib" "$WORK_DIR/"
 cp -r "$SCRIPT_DIR/web" "$WORK_DIR/"
-chmod +x "$WORK_DIR/render-xray-config.sh" "$WORK_DIR/render-credentials-page.sh"
+chmod +x "$WORK_DIR/render-xray-config.sh" "$WORK_DIR/render-credentials-page.sh" "$WORK_DIR/setup-xray.sh"
 cp "$SCRIPT_DIR/rotate-reality-cover.sh" "$WORK_DIR/"
 chmod +x "$WORK_DIR/rotate-reality-cover.sh"
 
@@ -39,6 +44,13 @@ cat > "$WORK_DIR/bin/docker" <<'MOCKEOF'
 case "${1:-}" in
   compose) exit 0 ;;
   run)
+    if [[ "${3:-}" == "ghcr.io/xtls/xray-core:26.3.27" && "${4:-}" == "x25519" ]]; then
+      cat <<'EOF'
+Private key: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+Public key:  BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB
+EOF
+      exit 0
+    fi
     if [[ "${3:-}" == "nineseconds/mtg:2" && "${4:-}" == "generate-secret" ]]; then
       DOMAIN="${5:-google.com}"
       # Produce a realistic ee<hex> secret: ee + SHA-256(domain) truncated to 60 hex chars
@@ -56,12 +68,12 @@ export PATH="$WORK_DIR/bin:$PATH"
 
 MOCK_DOMAINS="www.microsoft.com,www.cloudflare.com,github.com,www.google.com,www.apple.com"
 MOCK_MTG_DOMAINS="web.telegram.org,www.google.com,www.yandex.ru"
-MOCK_SS_PASSWORD="dGVzdHBhc3N3b3JkMTIzNDU2Nzg5MDEyMzQ1Njc4OTA="
 
 write_mock_env() {
   local sni="${1:-www.microsoft.com}"
   cat > "$WORK_DIR/.env" <<EOF
 SERVER_IP=1.2.3.4
+COMPOSE_PROFILES=xray,ikev2,mtproxy-mtg
 MTG_SECRET=ee00000000000000000000000000000000676f6f676c652e636f6d
 MTG_PORT=2083
 MTG_COVER_DOMAIN=web.telegram.org
@@ -77,10 +89,6 @@ XRAY_DEST=${sni}:443
 XRAY_COVER_DOMAINS=${MOCK_DOMAINS}
 XRAY_ROTATE_MINS=30
 VLESS_URI="vless://aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee@1.2.3.4:8443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${sni}&fp=chrome&pbk=BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=&sid=abcdef0123456789&type=tcp#VPN"
-SS_METHOD=2022-blake3-aes-256-gcm
-SS_PORT=8388
-SS_PASSWORD="${MOCK_SS_PASSWORD}"
-SS_URI="ss://$(printf '%s:%s' '2022-blake3-aes-256-gcm' "${MOCK_SS_PASSWORD}" | openssl base64 -A | tr '+/' '-_' | tr -d '=')@1.2.3.4:8388#SS-VPN"
 IKE_PSK="bW9ja2lrZXBzazEyMzQ1Njc4OTAxMjM0"
 IKE_USER=vpnuser
 IKE_PASSWORD=mockikepass
@@ -89,6 +97,11 @@ PAGE_PASSWORD=testpass1234
 PAGE_TOKEN=abcdef1234567890abcdef1234567890
 CREDENTIALS_DOMAIN=vpn.example.com
 CREDENTIALS_WEBROOT=/var/www/vpn
+WG_PORT=51820
+WG_SERVER_PUBLIC_KEY=serverpub
+WG_CLIENT_PRIVATE_KEY=clientpriv
+WG_CLIENT_IP=10.13.13.2
+WG_PSK=wgpsk
 EOF
 }
 
@@ -189,6 +202,7 @@ echo ""
 echo "=== Test 7: Rotation fails gracefully with single domain ==="
 cat > "$WORK_DIR/.env" <<'EOF'
 SERVER_IP=1.2.3.4
+COMPOSE_PROFILES=xray,ikev2,mtproxy-mtg
 MTG_SECRET=ee00000000000000000000000000000000676f6f676c652e636f6d
 MTG_PORT=2083
 MTG_COVER_DOMAIN=web.telegram.org
@@ -204,10 +218,6 @@ XRAY_DEST=www.microsoft.com:443
 XRAY_COVER_DOMAINS=www.microsoft.com
 XRAY_ROTATE_MINS=30
 VLESS_URI="vless://test@1.2.3.4:8443#VPN"
-SS_METHOD=2022-blake3-aes-256-gcm
-SS_PORT=8388
-SS_PASSWORD="dGVzdHBhc3N3b3JkMTIzNDU2Nzg5MDEyMzQ1Njc4OTA="
-SS_URI="ss://dGVzdA==@1.2.3.4:8388#SS-VPN"
 IKE_PSK="bW9ja2lrZXBzazEyMzQ1Njc4OTAxMjM0"
 IKE_USER=vpnuser
 IKE_PASSWORD=mockikepass
@@ -314,12 +324,54 @@ fi
 
 echo ""
 echo "=== Test 16: mtg/config.toml permissions = 600 ==="
-MTG_PERMS=$(stat -f '%Lp' "$WORK_DIR/mtg/config.toml" 2>/dev/null \
-  || stat -c '%a' "$WORK_DIR/mtg/config.toml" 2>/dev/null || echo "unknown")
+MTG_PERMS=$(perm_of "$WORK_DIR/mtg/config.toml")
 if [[ "$MTG_PERMS" == "600" ]]; then
   report PASS "mtg/config.toml permissions = 600"
 else
   report FAIL "mtg/config.toml permissions = $MTG_PERMS (expected 600)"
+fi
+
+echo ""
+echo "=== Test 17: Credentials page stays nginx-readable under umask 077 ==="
+STRICT_WEBROOT="$WORK_DIR/webroot-strict"
+write_mock_env "www.microsoft.com"
+mkdir -p "$STRICT_WEBROOT"
+(cd "$WORK_DIR" && umask 077 && bash render-credentials-page.sh "$STRICT_WEBROOT" >/dev/null 2>&1) || true
+STRICT_TOKEN=$(grep '^PAGE_TOKEN=' "$WORK_DIR/.env" | cut -d= -f2)
+STRICT_TOKEN_DIR="$STRICT_WEBROOT/$STRICT_TOKEN"
+STRICT_DIR_PERMS=$(perm_of "$STRICT_TOKEN_DIR")
+STRICT_INDEX_PERMS=$(perm_of "$STRICT_TOKEN_DIR/index.html")
+STRICT_JS_PERMS=$(perm_of "$STRICT_TOKEN_DIR/credentials.js")
+STRICT_WG_PERMS=$(perm_of "$STRICT_TOKEN_DIR/wg-client.conf")
+if [[ "$STRICT_DIR_PERMS" =~ ^(750|755)$ ]] \
+  && [[ "$STRICT_INDEX_PERMS" =~ ^(640|644)$ ]] \
+  && [[ "$STRICT_JS_PERMS" =~ ^(640|644)$ ]] \
+  && [[ "$STRICT_WG_PERMS" =~ ^(640|644)$ ]]; then
+  report PASS "Token dir/files readable despite restrictive umask"
+else
+  report FAIL "Bad page perms under umask 077: dir=$STRICT_DIR_PERMS index=$STRICT_INDEX_PERMS js=$STRICT_JS_PERMS wg=$STRICT_WG_PERMS"
+fi
+
+echo ""
+echo "=== Test 18: setup-xray skips unreachable initial cover domains ==="
+cat > "$WORK_DIR/lib/cover-domains.sh" <<'EOF'
+#!/usr/bin/env bash
+COVER_DOMAINS=(
+  "unreachable.invalid"
+  "www.microsoft.com"
+)
+EOF
+rm -f "$WORK_DIR/.env"
+rm -rf "$WORK_DIR/xray"
+if OUTPUT=$(cd "$WORK_DIR" && bash setup-xray.sh 1.2.3.4 2>&1); then
+  SETUP_SNI=$(grep '^XRAY_SNI=' "$WORK_DIR/.env" | cut -d= -f2)
+  if [[ "$SETUP_SNI" == "www.microsoft.com" ]]; then
+    report PASS "setup-xray picked reachable initial cover domain"
+  else
+    report FAIL "setup-xray chose '$SETUP_SNI' instead of reachable domain"
+  fi
+else
+  report FAIL "setup-xray failed to select reachable domain: $OUTPUT"
 fi
 
 echo ""

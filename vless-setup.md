@@ -62,7 +62,7 @@ Both `TLSv1.3` and `HTTP/2` must appear in the output.
 
 ## Xray server config structure
 
-`xray/config.json` (as rendered by `render-xray-config.sh`) contains two inbounds:
+`xray/config.json` (as rendered by `render-xray-config.sh`) contains one inbound:
 
 ```json
 {
@@ -89,16 +89,6 @@ Both `TLSv1.3` and `HTTP/2` must appear in the output.
         }
       },
       "sniffing": { "enabled": true, "destOverride": ["http", "tls", "quic"] }
-    },
-    {
-      "listen": "0.0.0.0",
-      "port": 8388,
-      "protocol": "shadowsocks",
-      "settings": {
-        "method": "2022-blake3-aes-256-gcm",
-        "password": "<SS_PASSWORD>",
-        "network": "tcp,udp"
-      }
     }
   ],
   "outbounds": [
@@ -134,8 +124,6 @@ After a cover domain rotation:
 - `XRAY_ROTATION_MESSAGE` is updated on the credentials page
 - Xray container is restarted
 - **Previously imported VLESS profiles stop working** — clients must re-import from the credentials page
-
-Shadowsocks on port 8388 is unaffected by rotation (different inbound, no cover domain).
 
 ## Troubleshooting
 

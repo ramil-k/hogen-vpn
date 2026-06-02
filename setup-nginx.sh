@@ -28,7 +28,7 @@ VHOST_PATH="${NGINX_VHOST_PATH:-/etc/nginx/sites-available/vpn}"
 
 # Install tools
 apt-get update -q
-apt-get install -y --quiet certbot python3-certbot-nginx gettext-base fail2ban build-essential
+apt-get install -y --quiet certbot python3-certbot-nginx gettext-base fail2ban build-essential libnginx-mod-stream
 
 # Persist host IP forwarding — required for IKEv2 traffic routing.
 # Docker enables ip_forward at runtime but doesn't persist it; without this
@@ -47,57 +47,77 @@ ufw allow OpenSSH comment "SSH"
 ufw allow 80/tcp   comment "HTTP"
 ufw allow 443/tcp  comment "HTTPS"
 ufw allow 2083/tcp comment "MTProxy"
-_profile_enabled xray      && ufw allow 8443/tcp comment "VLESS"
-_profile_enabled xray      && ufw allow 8388/tcp comment "Shadowsocks"
-_profile_enabled xray      && ufw allow 8388/udp comment "Shadowsocks"
+_profile_enabled xray      && ufw allow 443/tcp   comment "HTTPS+VLESS via nginx stream"
+_profile_enabled hysteria2 && ufw allow 443/udp   comment "Hysteria2 QUIC"
 _profile_enabled ikev2     && ufw allow 500/udp  comment "IKEv2"
 _profile_enabled ikev2     && ufw allow 4500/udp comment "IKEv2 NAT-T"
 _profile_enabled wireguard && ufw allow 51820/udp comment "WireGuard"
 ufw --force enable
 
+# ── Active-probe countermeasures (TTL-based prober rejection) ─────────────────
+# Russian TSPU active probers are Linux systems.  Their spoofed probe packets
+# arrive at a DigitalOcean EU/US node with TTL ≤ ~57 (≤64 on origin, minus hops).
+# Legitimate clients (Windows/iOS, TTL=128; macOS, TTL=64) arrive at 110–120 (Win)
+# or 49–56 (macOS).  We use a conservative threshold (default 45) to catch only
+# probers whose packets arrive with very low TTL while preserving all Windows/iOS
+# clients and most macOS/Linux clients.
+#
+# Empirical result from proxies.md §3.6: servers WITH these rules survived 18 days;
+# servers WITHOUT were blocked within minutes-to-hours of first client connection.
+#
+# The LOG rule feeds fail2ban (hogen-ttl-probe jail → 7-day ban on 2 hits).
+
+TTL_THRESHOLD="${TTL_PROBE_THRESHOLD:-45}"
+BEFORE_RULES="/etc/ufw/before.rules"
+MODULES_LOAD="/etc/modules-load.d/hogen-vpn.conf"
+
+# Load kernel modules required for the rules.
+modprobe xt_ttl    2>/dev/null || true
+modprobe xt_recent ip_list_tot=4096 ip_pkt_list_tot=50 2>/dev/null || true
+
+# Persist module loading across reboots.
+grep -qxF "xt_ttl"    "$MODULES_LOAD" 2>/dev/null || echo "xt_ttl"    >> "$MODULES_LOAD"
+grep -qxF "xt_recent" "$MODULES_LOAD" 2>/dev/null || echo "xt_recent" >> "$MODULES_LOAD"
+
+if ! grep -qF "hogen-vpn-ttl-probe" "$BEFORE_RULES" 2>/dev/null; then
+  # Insert rules immediately before the first COMMIT in *filter.
+  # awk -v thr=N passes the threshold as an awk variable.
+  awk -v thr="$TTL_THRESHOLD" '
+  /^COMMIT$/ && !done {
+    print "# hogen-vpn-ttl-probe: reject low-TTL active-probe packets on VPN ports"
+    print "-A ufw-before-input -p tcp -m multiport --dports 443,2083,8443 -m ttl --ttl-lt " thr " -m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix \"[hogen-probe] \" --log-level 4"
+    print "-A ufw-before-input -p tcp -m multiport --dports 443,2083,8443 -m ttl --ttl-lt " thr " -j DROP"
+    print "-A ufw-before-input -p udp -m multiport --dports 500,4500,51820 -m ttl --ttl-lt " thr " -m limit --limit 10/min --limit-burst 20 -j LOG --log-prefix \"[hogen-probe] \" --log-level 4"
+    print "-A ufw-before-input -p udp -m multiport --dports 500,4500,51820 -m ttl --ttl-lt " thr " -j DROP"
+    print "# hogen-vpn-rate-limit: drop IPs opening >20 new connections to VLESS port in 60 s"
+    print "-A ufw-before-input -p tcp --dport 8443 -m conntrack --ctstate NEW -m recent --set --name VLESS_FLOOD"
+    print "-A ufw-before-input -p tcp --dport 8443 -m conntrack --ctstate NEW -m recent --update --seconds 60 --hitcount 20 --name VLESS_FLOOD -j DROP"
+    done=1
+  }
+  { print }
+  ' "$BEFORE_RULES" > "${BEFORE_RULES}.tmp" && mv "${BEFORE_RULES}.tmp" "$BEFORE_RULES"
+  ufw reload
+fi
+
 # Generate HTML credentials page (written to $WEBROOT/$PAGE_TOKEN/)
 "$SCRIPT_DIR/render-credentials-page.sh" "$WEBROOT"
 
-# Install nginx rate limiting zone first — vhost references zone=vpn_auth
-# so this must be in place before the first nginx -t
-cp "$SCRIPT_DIR/web/nginx-ratelimit.conf"       /etc/nginx/conf.d/vpn-ratelimit.conf
-cp "$SCRIPT_DIR/web/nginx-ws-upgrade.conf"      /etc/nginx/conf.d/vpn-ws-upgrade.conf
-
-# Generate Basic Auth credentials (admin / PAGE_TOKEN) for the Grafana and
+# Install nginx Basic Auth credentials (admin / PAGE_TOKEN) for the Grafana and
 # WGDashboard reverse proxies.
 HTPASSWD_HASH=$(openssl passwd -apr1 "${PAGE_TOKEN}")
 printf 'admin:%s\n' "$HTPASSWD_HASH" > /etc/nginx/.htpasswd-proxy
 chmod 640 /etc/nginx/.htpasswd-proxy
 chown root:www-data /etc/nginx/.htpasswd-proxy
 
-# Install local-only health-check listener (127.0.0.1:9000 — SSH access only)
-export WEBROOT
-envsubst '${WEBROOT}' \
-  < "$SCRIPT_DIR/web/nginx-check-local.conf.template" \
-  > /etc/nginx/conf.d/vpn-check-local.conf
-
-# --- SSL certificate (two-phase, certbot --webroot) ---------------------------
-# Phase 1: write a minimal port-80 vhost that only serves the ACME challenge
-# path.  The full template references cert files that don't exist yet, so
-# rendering it now would fail nginx -t.
+# --- SSL certificate (certbot --webroot) --------------------------------------
+# foovoo.dev MUST be deployed first — its gate.foovoo.dev.conf provides the
+# port-80 ACME webroot handler at /var/www/vpn.  This script assumes that vhost
+# is already in place and nginx is running.
+#
+# certonly --webroot issues the cert without touching the nginx config, so
+# render-nginx-vhost.sh on subsequent deploys will never overwrite SSL settings.
 mkdir -p "${WEBROOT}/.well-known/acme-challenge"
-cat > "$VHOST_PATH" <<MINIMAL_NGINX
-server {
-    listen 80;
-    server_name ${DOMAIN};
-    server_tokens off;
-    location /.well-known/acme-challenge/ {
-        root ${WEBROOT};
-        try_files \$uri =404;
-    }
-    location / { return 444; }
-}
-MINIMAL_NGINX
-nginx -t
-ln -sf "$VHOST_PATH" /etc/nginx/sites-enabled/vpn
-systemctl reload nginx
 
-# Set LETSENCRYPT_EMAIL in .env or environment to receive expiry notifications.
 if [[ -n "${LETSENCRYPT_EMAIL:-}" ]]; then
   CERTBOT_EMAIL_ARGS=(--email "$LETSENCRYPT_EMAIL" --no-eff-email)
 else
@@ -105,29 +125,10 @@ else
   CERTBOT_EMAIL_ARGS=(--register-unsafely-without-email)
 fi
 
-# certonly --webroot issues the cert without touching the nginx config, so
-# render-nginx-vhost.sh on subsequent deploys will never overwrite SSL settings.
 certbot certonly --webroot -w "${WEBROOT}" \
   -d "$DOMAIN" --non-interactive --agree-tos "${CERTBOT_EMAIL_ARGS[@]}"
 
-# python3-certbot-nginx normally creates these files; with certonly --webroot
-# they may be absent, so create them if needed.
-if [[ ! -f /etc/letsencrypt/options-ssl-nginx.conf ]]; then
-  cat > /etc/letsencrypt/options-ssl-nginx.conf <<'SSL_OPTS'
-ssl_session_cache shared:le_nginx_SSL:10m;
-ssl_session_timeout 1440m;
-ssl_session_tickets off;
-ssl_protocols TLSv1.2 TLSv1.3;
-ssl_prefer_server_ciphers off;
-ssl_ciphers "ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256";
-SSL_OPTS
-fi
-if [[ ! -f /etc/letsencrypt/ssl-dhparams.pem ]]; then
-  log_info "Generating DH parameters (may take up to 30 s)..."
-  openssl dhparam -out /etc/letsencrypt/ssl-dhparams.pem 2048
-fi
-
-# Phase 2: render the full vhost (port-80 redirect + port-443 with the new cert)
+# Phase 2: render the full vhost (port-443 with the new cert)
 export CREDENTIALS_DOMAIN WEBROOT
 envsubst '${CREDENTIALS_DOMAIN}${WEBROOT}${PAGE_TOKEN}' \
   < "$SCRIPT_DIR/web/nginx-vhost.conf.template" \
@@ -135,10 +136,15 @@ envsubst '${CREDENTIALS_DOMAIN}${WEBROOT}${PAGE_TOKEN}' \
 nginx -t
 systemctl reload nginx
 
+# ── nginx stream SNI routing (TCP port 443 → Xray or vhost) ──────────────────
+# Delegated to render-nginx-stream.sh for idempotent, redeploy-safe behaviour.
+"${SCRIPT_DIR}/render-nginx-stream.sh"
+
 # Configure and enable fail2ban
 mkdir -p /etc/fail2ban/jail.d /etc/fail2ban/filter.d
-cp "$SCRIPT_DIR/fail2ban/jail.d/hogen-vpn.conf"        /etc/fail2ban/jail.d/hogen-vpn.conf
-cp "$SCRIPT_DIR/fail2ban/filter.d/nginx-path-probe.conf" /etc/fail2ban/filter.d/nginx-path-probe.conf
+cp "$SCRIPT_DIR/fail2ban/jail.d/hogen-vpn.conf"          /etc/fail2ban/jail.d/hogen-vpn.conf
+cp "$SCRIPT_DIR/fail2ban/filter.d/nginx-path-probe.conf"  /etc/fail2ban/filter.d/nginx-path-probe.conf
+cp "$SCRIPT_DIR/fail2ban/filter.d/hogen-ttl-probe.conf"   /etc/fail2ban/filter.d/hogen-ttl-probe.conf
 systemctl enable --now fail2ban
 fail2ban-client reload || true
 

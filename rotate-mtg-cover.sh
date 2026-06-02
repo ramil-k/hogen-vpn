@@ -40,8 +40,8 @@ else
 fi
 
 MTG_SECRET=$(docker run --rm nineseconds/mtg:2 generate-secret "$NEXT_MTG_DOMAIN")
-[[ "$MTG_SECRET" =~ ^ee[0-9a-f]{32,}$ ]] || [[ "$MTG_SECRET" =~ ^[A-Za-z0-9_-]{32,}=*$ ]] || {
-  log_error "MTProxy secret has unexpected format: '${MTG_SECRET:0:40}'"
+[[ "$MTG_SECRET" =~ ^ee[0-9a-f]{34,}$ ]] || {
+  log_error "MTProxy secret has unexpected format (expected ee<32-hex-key><domain-hex>): '${MTG_SECRET:0:40}'"
   exit 1
 }
 
@@ -55,44 +55,17 @@ bind-to = "0.0.0.0:3128"
 EOF
 chmod 600 "${SCRIPT_DIR}/mtg/config.toml"
 
-TMP_ENV="$(mktemp)"
+# Preserve ALL existing .env variables and only replace the 3 that change on
+# rotation (MTG_COVER_DOMAIN, MTG_SECRET, MTG_LINK).  The previous heredoc
+# approach silently dropped any variables it didn't know about (WireGuard,
+# Hysteria2, CF Tunnel, COMPOSE_PROFILES, …) causing data loss on the next run.
+TMP_ENV=$(mktemp "${ENV_FILE}.XXXXXX")
 chmod 600 "$TMP_ENV"
 trap 'rm -f "$TMP_ENV"' EXIT
-cat > "$TMP_ENV" <<EOF
-SERVER_IP=${SERVER_IP}
-
-MTG_SECRET=${MTG_SECRET}
-MTG_PORT=${MTG_PORT}
-MTG_COVER_DOMAIN=${MTG_COVER_DOMAIN}
-MTG_COVER_DOMAINS=${MTG_COVER_DOMAINS}
-MTG_LINK="${MTG_LINK}"
-MTG_ROTATE_MINS=${MTG_ROTATE_MINS}
-
-XRAY_UUID=${XRAY_UUID}
-XRAY_PRIVATE_KEY=${XRAY_PRIVATE_KEY}
-XRAY_PUBLIC_KEY=${XRAY_PUBLIC_KEY}
-XRAY_SHORT_ID=${XRAY_SHORT_ID}
-XRAY_SNI=${XRAY_SNI}
-XRAY_DEST=${XRAY_DEST}
-XRAY_COVER_DOMAINS=${XRAY_COVER_DOMAINS}
-XRAY_ROTATE_MINS=${XRAY_ROTATE_MINS}
-VLESS_URI="${VLESS_URI}"
-
-SS_METHOD=${SS_METHOD}
-SS_PORT=${SS_PORT}
-SS_PASSWORD="${SS_PASSWORD}"
-SS_URI="${SS_URI}"
-
-IKE_PSK="${IKE_PSK}"
-IKE_USER=${IKE_USER}
-IKE_PASSWORD=${IKE_PASSWORD}
-
-PAGE_TOKEN=${PAGE_TOKEN}
-
-CREDENTIALS_DOMAIN=${CREDENTIALS_DOMAIN:-}
-CREDENTIALS_WEBROOT=${CREDENTIALS_WEBROOT:-/var/www/vpn}
-NGINX_VHOST_PATH=${NGINX_VHOST_PATH:-}
-EOF
+grep -v -E '^(MTG_COVER_DOMAIN|MTG_SECRET|MTG_LINK)=' "$ENV_FILE" > "$TMP_ENV"
+printf 'MTG_COVER_DOMAIN=%s\n'  "$MTG_COVER_DOMAIN"  >> "$TMP_ENV"
+printf 'MTG_SECRET=%s\n'        "$MTG_SECRET"         >> "$TMP_ENV"
+printf 'MTG_LINK="%s"\n'        "$MTG_LINK"           >> "$TMP_ENV"
 mv "$TMP_ENV" "$ENV_FILE"
 
 "$SCRIPT_DIR/render-credentials-page.sh" "$WEBROOT"

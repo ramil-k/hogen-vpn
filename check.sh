@@ -11,6 +11,10 @@ ENV_FILE="${SCRIPT_DIR}/.env"
 
 # shellcheck source=lib/log.sh
 source "${SCRIPT_DIR}/lib/log.sh"
+# shellcheck source=lib/web-perms.sh
+source "${SCRIPT_DIR}/lib/web-perms.sh"
+# shellcheck source=lib/network-mode.sh
+source "${SCRIPT_DIR}/lib/network-mode.sh"
 
 [[ -f "$ENV_FILE" ]] || { log_error ".env not found — run generate-secrets.sh first"; exit 1; }
 set -a; source "$ENV_FILE"; set +a
@@ -25,12 +29,23 @@ TIMESTAMP=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
 COMPOSE_PROFILES="${COMPOSE_PROFILES:-xray,ikev2,wireguard,monitoring}"
 _profile_enabled() { [[ ",$COMPOSE_PROFILES," == *",$1,"* ]]; }
 
+# ── Network mode detection ───────────────────────────────────────────────────
+# Probe outbound connectivity; result written to .check_env for use by
+# rotate-reality-cover.sh.  Does not block if curl is unavailable.
+NETWORK_MODE=$(detect_network_mode 2>/dev/null || echo "unknown")
+
 # ── Probes ──────────────────────────────────────────────────────────────────
 
 # TCP port reachability using bash's /dev/tcp (no nc dependency)
 check_tcp() {
   local port="$1"
   timeout 3 bash -c "echo > /dev/tcp/127.0.0.1/$port" 2>/dev/null && echo "up" || echo "down"
+}
+
+# HTTP health endpoint reachability
+check_http() {
+  local url="$1"
+  curl -fsS --max-time 3 "$url" >/dev/null 2>&1 && echo "up" || echo "down"
 }
 
 # Docker Compose service has at least one running container
@@ -45,10 +60,13 @@ check_service() {
 # Fall back to mtg probes if neither profile is set (legacy deployments).
 MTG_PORT="${MTG_PORT:-2083}"
 if _profile_enabled telemt; then
-  MTG_TCP=$(check_tcp "$MTG_PORT")
+  # Avoid probing telemt data port directly: host-side TCP open/close cycles show
+  # up inside the container as bridge-gateway peers and generate noisy "early eof"
+  # warnings in the FakeTLS listener logs.
+  MTG_TCP=$(check_http "http://127.0.0.1:9091/v1/health")
   MTG_CTR=$(check_service telemt)
   _MTG_LABEL="MTProxy/telemt"
-  _MTG_CHECK="tcp:${MTG_PORT}"
+  _MTG_CHECK="http:9091/v1/health"
 else
   MTG_TCP=$(check_tcp 2083)
   MTG_CTR=$(check_service mtg)
@@ -57,10 +75,9 @@ else
 fi
 
 # Optional-service probes — only run when the profile is enabled
-XRAY_TCP="" SS_TCP="" XRAY_CTR="" IPSEC_CTR="" WG_CTR=""
+XRAY_TCP="" XRAY_CTR="" IPSEC_CTR="" WG_CTR=""
 if _profile_enabled xray; then
   XRAY_TCP=$(check_tcp 8443)
-  SS_TCP=$(check_tcp 8388)
   XRAY_CTR=$(check_service xray)
 fi
 _profile_enabled ikev2     && IPSEC_CTR=$(check_service ipsec)
@@ -68,7 +85,7 @@ _profile_enabled wireguard && WG_CTR=$(check_service wireguard)
 
 # Overall: degraded if any enabled check fails
 _check_statuses=("$MTG_TCP" "$MTG_CTR")
-_profile_enabled xray      && _check_statuses+=("$XRAY_TCP" "$SS_TCP" "$XRAY_CTR")
+_profile_enabled xray      && _check_statuses+=("$XRAY_TCP" "$XRAY_CTR")
 _profile_enabled ikev2     && _check_statuses+=("$IPSEC_CTR")
 _profile_enabled wireguard && _check_statuses+=("$WG_CTR")
 
@@ -95,7 +112,6 @@ _tbody+="$(_row "${_MTG_LABEL}"        "${_MTG_CHECK}"  "$MTG_TCP")"$'\n'
 _tbody+="$(_row 'MTProxy container'   'docker compose' "$MTG_CTR")"$'\n'
 if _profile_enabled xray; then
   _tbody+="$(_row 'VLESS + Reality'   'tcp:8443'       "$XRAY_TCP")"$'\n'
-  _tbody+="$(_row 'Shadowsocks 2022'  'tcp:8388'       "$SS_TCP")"$'\n'
   _tbody+="$(_row 'Xray container'    'docker compose' "$XRAY_CTR")"$'\n'
 fi
 _profile_enabled ikev2     && _tbody+="$(_row 'IKEv2 / IPSec' 'docker compose' "$IPSEC_CTR")"$'\n'
@@ -105,7 +121,6 @@ _profile_enabled wireguard && _tbody+="$(_row 'WireGuard'      'docker compose' 
 _json_svc="\"mtproxy\": { \"tcp_${MTG_PORT}\": \"${MTG_TCP}\", \"container\": \"${MTG_CTR}\" }"
 if _profile_enabled xray; then
   _json_svc+=", \"vless\": { \"tcp_8443\": \"${XRAY_TCP}\", \"container\": \"${XRAY_CTR}\" }"
-  _json_svc+=", \"shadowsocks\": { \"tcp_8388\": \"${SS_TCP}\",   \"container\": \"${XRAY_CTR}\" }"
 fi
 _profile_enabled ikev2     && _json_svc+=", \"ikev2\": { \"container\": \"${IPSEC_CTR}\" }"
 _profile_enabled wireguard && _json_svc+=", \"wireguard\": { \"container\": \"${WG_CTR}\" }"
@@ -162,6 +177,10 @@ cat > "${CHECK_DIR}/status.json" <<JSON
 JSON
 
 chmod 644 "${CHECK_DIR}/index.html" "${CHECK_DIR}/status.json"
+web_access_dir "${WEBROOT}"
+web_access_dir "${CHECK_DIR}"
+web_access_file "${CHECK_DIR}/index.html"
+web_access_file "${CHECK_DIR}/status.json"
 
 # ── .check_env ────────────────────────────────────────────────────────────────
 # Written for render-credentials-page.sh to embed status in the credentials page.
@@ -172,10 +191,10 @@ CHECK_TIMESTAMP=${TIMESTAMP}
 CHECK_MTG_TCP=${MTG_TCP}
 CHECK_MTG_CTR=${MTG_CTR}
 CHECK_XRAY_TCP=${XRAY_TCP}
-CHECK_SS_TCP=${SS_TCP}
 CHECK_XRAY_CTR=${XRAY_CTR}
 CHECK_IPSEC_CTR=${IPSEC_CTR}
 CHECK_WG_CTR=${WG_CTR}
+CHECK_NETWORK_MODE=${NETWORK_MODE}
 ENV
 chmod 600 "${SCRIPT_DIR}/.check_env"
 

@@ -152,10 +152,12 @@ else
   _svc xray      && docker pull --quiet ghcr.io/xtls/xray-core:26.3.27 >/dev/null
   _svc ikev2     && docker pull --quiet hwdsl2/ipsec-vpn-server:latest >/dev/null
   if _svc wireguard; then
-    docker pull --quiet lscr.io/linuxserver/wireguard:latest >/dev/null
+    docker pull --quiet ghcr.io/amnezia-vpn/amneziawg-docker:latest >/dev/null
     docker pull --quiet donaldzou/wgdashboard:latest >/dev/null
-    docker pull --quiet alpine:3 >/dev/null   # used for WireGuard key generation
+    docker pull --quiet alpine:3 >/dev/null   # used for AWG key generation
   fi
+  _svc hysteria2   && docker pull --quiet ghcr.io/apernet/hysteria:app-latest >/dev/null
+  _svc cftunnel    && docker pull --quiet cloudflare/cloudflared:latest >/dev/null
   if _svc monitoring; then
     docker pull --quiet gcr.io/cadvisor/cadvisor:latest >/dev/null
     docker pull --quiet prom/prometheus:latest >/dev/null
@@ -194,7 +196,7 @@ if _svc xray; then
   _run_setup "${SCRIPT_DIR}/setup-xray.sh" ${_SETUP_FLAGS[@]+"${_SETUP_FLAGS[@]}"} \
     ${REALITY_COVER_DOMAIN:+"--cover-domain=${REALITY_COVER_DOMAIN}"}
 else
-  log_warn "Xray (VLESS+Reality / Shadowsocks) skipped — not in --services list."
+  log_warn "Xray (VLESS+Reality) skipped — not in --services list."
 fi
 
 if [[ "$_MTPROXY_BACKEND" == "telemt" ]]; then
@@ -215,6 +217,18 @@ else
   log_warn "WireGuard skipped — not in --services list."
 fi
 
+if _svc hysteria2; then
+  _run_setup "${SCRIPT_DIR}/setup-hysteria2.sh" ${_SETUP_FLAGS[@]+"${_SETUP_FLAGS[@]}"}
+else
+  log_warn "Hysteria2 skipped — not in --services list."
+fi
+
+if _svc cftunnel; then
+  _run_setup "${SCRIPT_DIR}/setup-cftunnel.sh" ${_SETUP_FLAGS[@]+"${_SETUP_FLAGS[@]}"}
+else
+  log_warn "Cloudflare tunnel skipped — not in --services list."
+fi
+
 # ── Page token (written last; only needed by setup-nginx.sh) ─────────────────
 
 if [[ "$DRY_RUN" == true ]]; then
@@ -222,6 +236,8 @@ if [[ "$DRY_RUN" == true ]]; then
 else
   PAGE_TOKEN=$(openssl rand -hex 16)
   printf 'PAGE_TOKEN=%s\n' "$PAGE_TOKEN" >> "${SCRIPT_DIR}/.env"
+  SUB_TOKEN=$(openssl rand -hex 16)
+  printf 'SUB_TOKEN=%s\n' "$SUB_TOKEN" >> "${SCRIPT_DIR}/.env"
 fi
 
 # ── Summary ───────────────────────────────────────────────────────────────────
@@ -238,7 +254,7 @@ if [[ "$DRY_RUN" == true ]]; then
   else
     log_ok "  mtg/config.toml         — MTProxy config"
   fi
-  _svc xray      && log_ok "  xray/config.json        — VLESS + Shadowsocks config"
+  _svc xray      && log_ok "  xray/config.json        — VLESS + Reality config"
   _svc wireguard && log_ok "  wireguard/wg0.conf      — WireGuard server config"
   _svc wireguard && log_ok "  wireguard/peer1.conf    — WireGuard client config"
   log_ok ""
@@ -259,14 +275,13 @@ if [[ "$_MTPROXY_BACKEND" == "telemt" ]]; then
 else
   log_ok "  mtg/config.toml         — MTProxy config"
 fi
-_svc xray      && log_ok "  xray/config.json        — VLESS + Shadowsocks config"
+_svc xray      && log_ok "  xray/config.json        — VLESS + Reality config"
 _svc wireguard && log_ok "  wireguard/wg0.conf      — WireGuard server config"
 _svc wireguard && log_ok "  wireguard/peer1.conf    — WireGuard client config"
 log_ok ""
 log_ok "MTProxy backend:       ${_MTPROXY_BACKEND}"
 log_ok "MTProxy cover domain:  ${MTG_COVER_DOMAIN}"
 _svc xray      && log_ok "REALITY cover domain:  ${XRAY_SNI}"
-_svc xray      && log_ok "Shadowsocks method:    ${SS_METHOD}"
 _svc ikev2     && log_ok "IKEv2 user:            ${IKE_USER}"
 _svc wireguard && log_ok "WireGuard client IP:   ${WG_CLIENT_IP}"
 log_ok ""

@@ -20,7 +20,6 @@
     }
   }
   makeQR('qr-canvas',    'vless-uri');
-  makeQR('ss-qr-canvas', 'ss-uri');
   makeQR('wg-qr-canvas', 'wg-client-config');
 
   // ── Copy buttons (event delegation) ─────────────────────────────────────────
@@ -146,4 +145,3 @@
   }
 
 }());
-

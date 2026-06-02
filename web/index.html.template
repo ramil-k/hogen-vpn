@@ -72,6 +72,11 @@
     .btn-tg {
       background: #2481cc;
       color: #fff;
+      margin-bottom: 10px;
+    }
+    .btn-tg.btn-secondary {
+      background: #4a6a8a;
+      font-size: 0.9em;
       margin-bottom: 20px;
     }
 
@@ -265,8 +270,11 @@
         <span class="card-subtitle">только Telegram, встроено в приложение</span>
       </div>
 
-      <a class="btn btn-tg" href="tg://proxy?server=${SERVER_IP}&port=${MTG_PORT}&secret=${MTG_SECRET}">
-        &#8594; Подключить в Telegram
+      <a class="btn btn-tg" href="tg://proxy?server=${SERVER_IP}&port=443&secret=${MTG_SECRET}">
+        &#8594; Подключить в Telegram (порт 443)
+      </a>
+      <a class="btn btn-tg btn-secondary" href="tg://proxy?server=${SERVER_IP}&port=${MTG_PORT}&secret=${MTG_SECRET}">
+        &#8594; Подключить в Telegram (порт ${MTG_PORT})
       </a>
 
       <div class="section-label">Параметры</div>
@@ -292,8 +300,12 @@
           <button class="copy-btn" data-copy="${MTG_COVER_DOMAIN}">Копировать</button>
         </div>
         <div class="field multiline">
-          <label>Ссылка</label>
-          <code id="mtg-link">${MTG_LINK}</code>
+          <label>Ссылка (порт 443, рекомендуется)</label>
+          <code id="mtg-link">${MTG_443_LINK}</code>
+        </div>
+        <div class="field multiline">
+          <label>Ссылка (порт ${MTG_PORT}, резервная)</label>
+          <code id="mtg-link-fallback">${MTG_LINK}</code>
         </div>
       </div>
       <div class="rotation-meta">
@@ -408,75 +420,6 @@
       </div>
     </div>
     <!-- END_CARD:xray -->
-
-    <!-- BEGIN_CARD:ss -->
-    <div class="card">
-      <div class="card-header">
-        <span class="card-title">Shadowsocks</span>
-        <span class="card-subtitle">весь трафик — совместим с большинством клиентов</span>
-      </div>
-
-      <div class="qr-row">
-        <div id="ss-qr-canvas"></div>
-        <div class="qr-hint">
-          <strong>Сканируй QR-код в приложении:</strong>
-          <div class="app-row">
-            <span class="app-name">Android</span>
-            <a href="https://play.google.com/store/apps/details?id=com.v2ray.ang" target="_blank">v2rayNG</a>
-            <span style="color:#334155">·</span>
-            <a href="https://github.com/shadowsocks/shadowsocks-android/releases" target="_blank">SS Android</a>
-          </div>
-          <div class="app-row">
-            <span class="app-name">iPhone</span>
-            <a href="https://apps.apple.com/app/shadowrocket/id932747118" target="_blank">Shadowrocket</a>
-            <span style="color:#334155">·</span>
-            <a href="https://apps.apple.com/app/id6446814690" target="_blank">V2Box</a>
-          </div>
-          <div class="app-row">
-            <span class="app-name">Windows</span>
-            <a href="https://github.com/shadowsocks/shadowsocks-windows/releases" target="_blank">SS Windows</a>
-            <span style="color:#334155">·</span>
-            <a href="https://github.com/2dust/v2rayN/releases" target="_blank">v2rayN</a>
-          </div>
-          <div class="app-row">
-            <span class="app-name">macOS</span>
-            <a href="https://apps.apple.com/app/hiddify-proxy-vpn/id6596777532" target="_blank">Hiddify</a>
-          </div>
-        </div>
-      </div>
-
-      <div class="section-label">URI (импорт по ссылке)</div>
-      <div class="vless-uri-copy">
-        <code id="ss-uri">${SS_URI}</code>
-        <button class="copy-btn" data-copy-from="ss-uri">Копировать</button>
-      </div>
-
-      <div class="divider"></div>
-      <div class="section-label">Параметры вручную</div>
-      <div class="fields">
-        <div class="field">
-          <label>Сервер</label>
-          <code>${SERVER_IP}</code>
-          <button class="copy-btn" data-copy="${SERVER_IP}">Копировать</button>
-        </div>
-        <div class="field">
-          <label>Порт</label>
-          <code>${SS_PORT}</code>
-          <button class="copy-btn" data-copy="${SS_PORT}">Копировать</button>
-        </div>
-        <div class="field">
-          <label>Метод</label>
-          <code>${SS_METHOD}</code>
-          <button class="copy-btn" data-copy="${SS_METHOD}">Копировать</button>
-        </div>
-        <div class="field">
-          <label>Пароль</label>
-          <code>${SS_PASSWORD}</code>
-          <button class="copy-btn" data-copy="${SS_PASSWORD}">Копировать</button>
-        </div>
-      </div>
-    </div>
-    <!-- END_CARD:ss -->
 
     <!-- BEGIN_CARD:ikev2 -->
     <div class="card">
@@ -645,7 +588,129 @@ PersistentKeepalive = 25</code>
     </div>
     <!-- END_CARD:wireguard -->
 
-    <!-- Status card -->
+    <!-- BEGIN_CARD:vless-ws -->
+    <!-- CDN-fronted VLESS+WS card. Shown only when VLESS_WS_URI is set (Cloudflare tunnel active). -->
+    <div id="card-vless-ws" class="card" style="display:none">
+      <div class="card-header">
+        <span class="card-title">VLESS CDN (резервный)</span>
+        <span class="card-subtitle">через Cloudflare — работает при блокировке IP</span>
+      </div>
+
+      <div class="qr-row">
+        <div id="qr-canvas-ws"></div>
+        <div class="qr-hint">
+          <strong>Сканируй QR-код в приложении:</strong>
+          <div class="app-row">
+            <span class="app-name">Android</span>
+            <a href="https://hiddify.com/" target="_blank">Hiddify</a>
+            <span style="color:#334155">·</span>
+            <a href="https://github.com/MatsuriDayo/NekoBoxForAndroid/releases" target="_blank">NekoBox</a>
+          </div>
+          <div class="app-row">
+            <span class="app-name">iPhone</span>
+            <a href="https://apps.apple.com/app/id6596777532" target="_blank">Hiddify</a>
+            <span style="color:#334155">·</span>
+            <a href="https://apps.apple.com/app/shadowrocket/id932747118" target="_blank">Shadowrocket</a>
+          </div>
+          <div class="app-row">
+            <span class="app-name">Windows</span>
+            <a href="https://hiddify.com/" target="_blank">Hiddify</a>
+            <span style="color:#334155">·</span>
+            <a href="https://github.com/2dust/v2rayN/releases" target="_blank">v2rayN</a>
+          </div>
+          <div class="app-row">
+            <span class="app-name">macOS</span>
+            <a href="https://hiddify.com/" target="_blank">Hiddify</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="section-label">URI (импорт по ссылке)</div>
+      <div class="vless-uri-copy">
+        <code id="vless-ws-uri">${VLESS_WS_URI}</code>
+        <button class="copy-btn" data-copy-from="vless-ws-uri">Копировать</button>
+      </div>
+      <a class="btn btn-tg" href="${VLESS_WS_URI}" style="margin-bottom:20px;">&#8594; Открыть в приложении</a>
+      <div class="qr-hint" style="margin-bottom:20px;">
+        <strong>Примечание:</strong>
+        Этот вариант работает через CDN Cloudflare. Используй его если основной VLESS не работает.
+        Скорость ниже из-за прохождения через CDN.
+      </div>
+    </div>
+    <!-- END_CARD:vless-ws -->
+
+    <!-- BEGIN_CARD:hysteria2-hop -->
+    <div class="card" id="card-hysteria2-hop" style="display:none;">
+      <div class="card-header">
+        <span class="card-title">Hysteria2 Port Hopping</span>
+        <span class="card-subtitle">UDP — антиблокировка UDP-порта</span>
+      </div>
+      <div class="qr-hint" style="margin-bottom:12px;">
+        URI включает диапазон портов <code>20000-50000</code>.
+        Клиент автоматически меняет порт каждые ~30 с — блокировка одного порта не работает.
+        Используй этот вариант если основной Hysteria2 (порт 443) замедлен.
+      </div>
+      <div id="qr-canvas-h2hop" style="margin:0 auto 16px; display:inline-block;"></div>
+      <pre class="uri-box">${HYSTERIA2_HOP_URI}</pre>
+      <a class="btn btn-tg" href="${HYSTERIA2_HOP_URI}" style="margin-bottom:20px;">&#8594; Открыть в приложении</a>
+    </div>
+    <!-- END_CARD:hysteria2-hop -->
+
+    <!-- BEGIN_CARD:subscription -->
+    <div class="card" id="card-subscription" style="display:none;">
+      <div class="card-header">
+        <span class="card-title">Подписка sing-box</span>
+        <span class="card-subtitle">авто-переключение протоколов</span>
+      </div>
+      <div class="qr-hint" style="margin-bottom:12px;">
+        Добавь ссылку подписки в <strong>Hiddify</strong>, <strong>NekoBox</strong>
+        или <strong>SFM</strong>. Клиент автоматически выбирает рабочий протокол
+        и обновляет конфигурацию при блокировках.
+      </div>
+      <div id="qr-canvas-sub" style="margin:0 auto 16px; display:inline-block;"></div>
+      <pre class="uri-box">${SUB_URL}</pre>
+      <a class="btn btn-copy" id="btn-copy-sub" href="#" style="margin-bottom:20px;">&#128203; Скопировать ссылку</a>
+    </div>
+    <!-- END_CARD:subscription -->
+
+    <script>
+      // Show CDN card only when VLESS_WS_URI is set (envsubst replaces the variable at page render time)
+      (function(){
+        var uri = '${VLESS_WS_URI}';
+        if (uri && uri.length > 10 && uri !== '${VLESS_WS_URI}') {
+          document.getElementById('card-vless-ws').style.display = '';
+          if (typeof QRCode !== 'undefined') {
+            new QRCode(document.getElementById('qr-canvas-ws'), { text: uri, width: 200, height: 200 });
+          }
+        }
+      })();
+      // Show Hysteria2 hop card
+      (function(){
+        var uri = '${HYSTERIA2_HOP_URI}';
+        if (uri && uri.length > 10 && uri !== '${HYSTERIA2_HOP_URI}') {
+          document.getElementById('card-hysteria2-hop').style.display = '';
+          if (typeof QRCode !== 'undefined') {
+            new QRCode(document.getElementById('qr-canvas-h2hop'), { text: uri, width: 200, height: 200 });
+          }
+        }
+      })();
+      // Show subscription card
+      (function(){
+        var url = '${SUB_URL}';
+        if (url && url.length > 10 && url !== '${SUB_URL}') {
+          document.getElementById('card-subscription').style.display = '';
+          if (typeof QRCode !== 'undefined') {
+            new QRCode(document.getElementById('qr-canvas-sub'), { text: url, width: 200, height: 200 });
+          }
+          document.getElementById('btn-copy-sub').addEventListener('click', function(e){
+            e.preventDefault();
+            navigator.clipboard.writeText(url).then(function(){
+              document.getElementById('btn-copy-sub').textContent = '✓ Скопировано';
+            });
+          });
+        }
+      })();
+    </script>
     <div class="card">
       <div class="card-header">
         <span class="card-title">Статус сервисов</span>
@@ -660,7 +725,6 @@ PersistentKeepalive = 25</code>
         <!-- BEGIN_STATUS:xray -->
         <div class="status-row"><span>VLESS    tcp:8443</span>${CHECK_XRAY_TCP_HTML}</div>
         <div class="status-row"><span>Xray     container</span>${CHECK_XRAY_CTR_HTML}</div>
-        <div class="status-row"><span>Shadowsocks  tcp:${SS_PORT}</span>${CHECK_SS_TCP_HTML}</div>
         <!-- END_STATUS:xray -->
         <!-- BEGIN_STATUS:ikev2 -->
         <div class="status-row"><span>IKEv2    container</span>${CHECK_IPSEC_CTR_HTML}</div>

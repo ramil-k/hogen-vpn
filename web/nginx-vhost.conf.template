@@ -1,35 +1,26 @@
-# ── Port 80: ACME challenge + permanent redirect to HTTPS ────────────────────
-# The application itself lives entirely in the HTTPS block below so that
-# render-nginx-vhost.sh can overwrite this file on every deploy without
-# losing the SSL configuration (certbot certonly --webroot is used, which
-# never touches the nginx config).
-server {
-    listen 80;
-    server_name ${CREDENTIALS_DOMAIN};
-    server_tokens off;
-
-    # Let's Encrypt ACME webroot challenge (certificate renewal)
-    location /.well-known/acme-challenge/ {
-        root ${WEBROOT};
-        try_files $uri =404;
-    }
-
-    # Redirect all other HTTP traffic to HTTPS
-    location / {
-        return 301 https://$host$request_uri;
-    }
-}
-
 # ── Port 443: TLS termination + application ───────────────────────────────────
+#
+# Port 80 (ACME challenge + HTTP→HTTPS redirect for gate.foovoo.dev) is managed
+# by foovoo.dev/nginx/vhosts/gate.foovoo.dev.conf.  foovoo.dev must be deployed
+# before this script runs certbot so the webroot challenge path is in place.
+#
+# TLS protocol settings (ssl_protocols, ssl_ciphers, HSTS at http{} level) are
+# loaded by foovoo.dev/nginx/http/ssl-params.conf.  Only cert-specific directives
+# live here (ssl_certificate / ssl_certificate_key).
+#
+# IMPORTANT: nginx add_header inheritance rule — any location{} that has its own
+# add_header directive does NOT inherit add_header from parent/http{} contexts.
+# Therefore HSTS (Strict-Transport-Security) must be repeated in every location
+# block that carries its own add_header directives (credentials, telemt, sub).
+# Do not remove those per-location HSTS lines even though ssl-params.conf adds
+# HSTS at http{} level.
 server {
-    listen 443 ssl;
+    listen 127.0.0.1:8444 ssl;
     server_name ${CREDENTIALS_DOMAIN};
     server_tokens off;
 
     ssl_certificate     /etc/letsencrypt/live/${CREDENTIALS_DOMAIN}/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/${CREDENTIALS_DOMAIN}/privkey.pem;
-    include /etc/letsencrypt/options-ssl-nginx.conf;
-    ssl_dhparam /etc/letsencrypt/ssl-dhparams.pem;
 
     # /check — NOT served publicly; accessible only via SSH tunnel to 127.0.0.1:9000
     location /check { return 444; }
@@ -43,7 +34,9 @@ server {
     location /${PAGE_TOKEN}/ {
         root ${WEBROOT};
         index index.html;
-        try_files $uri $uri/index.html =404;
+        # Check index.html before the directory itself so /TOKEN/ does not hit
+        # nginx's directory-index 403 when the token directory exists.
+        try_files $uri/index.html $uri =404;
 
         limit_req zone=vpn_auth burst=5 nodelay;
 
@@ -158,6 +151,17 @@ server {
         proxy_set_header X-Forwarded-Proto   $scheme;
 
         proxy_pass http://127.0.0.1:10086/$wgdpath$is_args$args;
+    }
+
+    # Subscription endpoint — sing-box JSON at /sub/<TOKEN>/singbox.json
+    # Security: full path (including SUB_TOKEN) is the secret.
+    # Files written here by render-subscription.sh
+    location /sub/ {
+        root ${WEBROOT};
+        try_files $uri =404;
+        add_header Cache-Control "no-store, no-cache, must-revalidate" always;
+        add_header X-Robots-Tag "noindex, nofollow" always;
+        add_header X-Content-Type-Options "nosniff" always;
     }
 
     # Drop everything else — no HTTP response, connection closed immediately

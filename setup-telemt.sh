@@ -113,6 +113,7 @@ DOMAIN_HEX=$(python3 -c \
   "$COVER_DOMAIN")
 MTG_SECRET="ee${RAW_KEY}${DOMAIN_HEX}"
 MTG_LINK="https://t.me/proxy?server=${SERVER_IP}&port=${MTG_PORT}&secret=${MTG_SECRET}"
+MTG_443_LINK="https://t.me/proxy?server=${SERVER_IP}&port=443&secret=${MTG_SECRET}"
 
 # ── Build tls_domains TOML array (all 35 cover domains for simultaneous links) ─
 
@@ -144,7 +145,7 @@ secure  = false
 tls     = true            # FakeTLS (ee) mode only
 
 [general.links]
-show = "none"             # suppress links from logs; retrieve via management API instead
+show = []                 # suppress startup link logs; retrieve via management API instead
 
 [server]
 port = 443                # telemt always listens on 443 inside the container;
@@ -188,6 +189,7 @@ env_write MTG_PORT          "$MTG_PORT"
 env_write MTG_COVER_DOMAIN  "$COVER_DOMAIN"
 env_write MTG_COVER_DOMAINS "$COVER_DOMAINS_STR"
 env_write MTG_LINK          "$MTG_LINK"
+env_write MTG_443_LINK      "$MTG_443_LINK"
 env_write MTG_ROTATE_MINS   "$MTG_ROTATE_MINS"
 
 log_ok "telemt configured (cover domain: ${COVER_DOMAIN})"

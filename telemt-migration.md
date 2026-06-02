@@ -114,7 +114,7 @@ link. Users do not need to re-import their proxy settings — **unless** you als
 | Secret generation | `docker run nineseconds/mtg:2 generate-secret <domain>` | `openssl rand -hex 16` |
 | Link generation | Constructed manually from secret+domain | telemt API: `GET :9091/v1/users` |
 | Cover domain rotation | Restart container with new `ee` secret | Reload config or use `tls_domains` list |
-| Health check | `mtg access /config/config.toml` | TCP port check or `GET :9091/v1/status` |
+| Health check | `mtg access /config/config.toml` | `GET :9091/v1/health` |
 
 ---
 
@@ -177,7 +177,7 @@ secure  = false
 tls     = true            # FakeTLS (ee) mode only
 
 [general.links]
-show = "none"             # retrieve links via management API (GET :9091/v1/users)
+show = []                 # show none at startup; retrieve links via management API instead
 
 [server]
 port = 443                # HTTPS port — collateral-damage protection on Russian mobile
@@ -233,6 +233,10 @@ Replace the `mtg` service block with `telemt`:
     image: ghcr.io/telemt/telemt:latest
     container_name: telemt
     restart: unless-stopped
+    # Upstream image uses USER nonroot:nonroot. This repo keeps
+    # telemt/config.toml at 0600 inside a 0700 directory, so run as root to
+    # preserve host-side secrecy while still allowing telemt to read the bind mount.
+    user: "0:0"
     security_opt:
       - no-new-privileges:true
     ports:
@@ -343,7 +347,10 @@ Verify the MTProxy link on the credentials page points to port 443.
 
 ### Step 8 — Update `check.sh`
 
-In `check.sh`, update the two mtg references:
+In `check.sh`, switch telemt health monitoring to the management API instead of
+opening and closing the FakeTLS listener port from the host. The host probe is
+seen inside Docker as `172.18.0.1` and can produce noisy `early eof` warnings in
+telemt logs.
 
 ```bash
 # Before:
@@ -351,7 +358,7 @@ MTG_TCP=$(check_tcp 2083)
 MTG_CTR=$(check_service mtg)
 
 # After:
-MTG_TCP=$(check_tcp 443)
+MTG_TCP=$(check_http "http://127.0.0.1:9091/v1/health")
 MTG_CTR=$(check_service telemt)
 ```
 
@@ -362,8 +369,8 @@ _tbody+="$(_row 'MTProxy (Telegram)'  'tcp:2083'       "$MTG_TCP")"$'\n'
 _json_svc="\"mtproxy\": { \"tcp_2083\": \"${MTG_TCP}\",  \"container\": \"${MTG_CTR}\"  }"
 
 # After:
-_tbody+="$(_row 'MTProxy (Telegram)'  'tcp:443'        "$MTG_TCP")"$'\n'
-_json_svc="\"mtproxy\": { \"tcp_443\": \"${MTG_TCP}\",   \"container\": \"${MTG_CTR}\"  }"
+_tbody+="$(_row 'MTProxy/telemt'      'http:9091/v1/health' "$MTG_TCP")"$'\n'
+_json_svc="\"mtproxy\": { \"tcp_2083\": \"${MTG_TCP}\",  \"container\": \"${MTG_CTR}\"  }"
 ```
 
 ### Step 9 — Update cover-domain rotation

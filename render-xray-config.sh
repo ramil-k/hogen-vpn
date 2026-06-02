@@ -16,24 +16,6 @@ set -a; source "$ENV_FILE"; set +a
 [[ -n "${XRAY_SHORT_ID:-}" ]]    || { log_error "XRAY_SHORT_ID is missing in .env"; exit 1; }
 [[ -n "${XRAY_SNI:-}" ]]         || { log_error "XRAY_SNI is missing in .env"; exit 1; }
 [[ -n "${XRAY_DEST:-}" ]]        || { log_error "XRAY_DEST is missing in .env"; exit 1; }
-[[ -n "${SS_PASSWORD:-}" ]]      || { log_error "SS_PASSWORD is missing in .env"; exit 1; }
-[[ -n "${SS_METHOD:-}" ]]        || { log_error "SS_METHOD is missing in .env"; exit 1; }
-[[ -n "${SS_PORT:-}" ]]          || { log_error "SS_PORT is missing in .env"; exit 1; }
-
-# For Shadowsocks 2022 methods the password must be a base64-encoded key of the correct size.
-if [[ "${SS_METHOD}" == 2022-* ]]; then
-    case "${SS_METHOD}" in
-        *-aes-128-gcm)          _required_bytes=16 ;;
-        *-aes-256-gcm)          _required_bytes=32 ;;
-        *-chacha20-poly1305)    _required_bytes=32 ;;
-        *) log_error "Unrecognised Shadowsocks 2022 method: ${SS_METHOD}"; exit 1 ;;
-    esac
-    _actual_bytes=$(printf '%s' "${SS_PASSWORD}" | base64 -d 2>/dev/null | wc -c | tr -d '[:space:]')
-    [[ "${_actual_bytes}" -eq "${_required_bytes}" ]] || {
-        log_error "SS_PASSWORD for ${SS_METHOD} must decode to ${_required_bytes} bytes (got ${_actual_bytes})"
-        exit 1
-    }
-fi
 
 mkdir -p "${SCRIPT_DIR}/xray"
 chmod 700 "${SCRIPT_DIR}/xray"
@@ -69,12 +51,23 @@ cat > "${SCRIPT_DIR}/xray/config.json" <<EOF
         },
         {
             "listen": "0.0.0.0",
-            "port": ${SS_PORT},
-            "protocol": "shadowsocks",
+            "port": 8080,
+            "protocol": "vless",
             "settings": {
-                "method": "${SS_METHOD}",
-                "password": "${SS_PASSWORD}",
-                "network": "tcp,udp"
+                "clients": [
+                    {
+                        "id": "${XRAY_UUID}",
+                        "flow": ""
+                    }
+                ],
+                "decryption": "none"
+            },
+            "streamSettings": {
+                "network": "ws",
+                "security": "none",
+                "wsSettings": {
+                    "path": "/vpn"
+                }
             }
         }
     ],
@@ -95,4 +88,4 @@ cat > "${SCRIPT_DIR}/xray/config.json" <<EOF
 }
 EOF
 chmod 600 "${SCRIPT_DIR}/xray/config.json"
-log_ok "xray/config.json written (SNI: ${XRAY_SNI}, SS method: ${SS_METHOD})"
+log_ok "xray/config.json written (SNI: ${XRAY_SNI})"

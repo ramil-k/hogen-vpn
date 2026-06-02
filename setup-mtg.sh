@@ -76,8 +76,8 @@ MTG_COVER_DOMAINS=$(IFS=,; echo "${COVER_DOMAINS[*]}")
 MTG_ROTATE_MINS=120
 
 MTG_SECRET=$(docker run --rm nineseconds/mtg:2 generate-secret "$MTG_COVER_DOMAIN")
-[[ "$MTG_SECRET" =~ ^ee[0-9a-f]{32,}$ ]] || [[ "$MTG_SECRET" =~ ^[A-Za-z0-9_-]{32,}=*$ ]] || {
-  log_error "MTProxy secret has unexpected format: '${MTG_SECRET:0:40}'"
+[[ "$MTG_SECRET" =~ ^ee[0-9a-f]{34,}$ ]] || {
+  log_error "MTProxy secret has unexpected format (expected ee<32-hex-key><domain-hex>): '${MTG_SECRET:0:40}'"
   exit 1
 }
 

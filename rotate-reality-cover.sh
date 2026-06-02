@@ -7,6 +7,10 @@ WEBROOT="${WEBROOT:-/var/www/vpn}"
 
 # shellcheck source=lib/log.sh
 source "${SCRIPT_DIR}/lib/log.sh"
+# shellcheck source=lib/reality-cover.sh
+source "${SCRIPT_DIR}/lib/reality-cover.sh"
+# shellcheck source=lib/cover-domains.sh
+source "${SCRIPT_DIR}/lib/cover-domains.sh"
 
 [[ -f "$ENV_FILE" ]] || { log_error ".env not found — run generate-secrets.sh first"; exit 1; }
 
@@ -21,10 +25,6 @@ set -a; source "$ENV_FILE"; set +a
 [[ -n "${MTG_SECRET:-}" ]]       || { log_error "MTG_SECRET is missing"; exit 1; }
 [[ -n "${MTG_PORT:-}" ]]         || { log_error "MTG_PORT is missing"; exit 1; }
 [[ -n "${MTG_LINK:-}" ]]         || { log_error "MTG_LINK is missing"; exit 1; }
-[[ -n "${SS_METHOD:-}" ]]        || { log_error "SS_METHOD is missing"; exit 1; }
-[[ -n "${SS_PORT:-}" ]]          || { log_error "SS_PORT is missing"; exit 1; }
-[[ -n "${SS_PASSWORD:-}" ]]      || { log_error "SS_PASSWORD is missing"; exit 1; }
-[[ -n "${SS_URI:-}" ]]           || { log_error "SS_URI is missing"; exit 1; }
 [[ -n "${IKE_PSK:-}" ]]          || { log_error "IKE_PSK is missing"; exit 1; }
 [[ -n "${IKE_USER:-}" ]]         || { log_error "IKE_USER is missing"; exit 1; }
 [[ -n "${IKE_PASSWORD:-}" ]]     || { log_error "IKE_PASSWORD is missing"; exit 1; }
@@ -49,46 +49,36 @@ if (( ${#ROTATABLE_DOMAINS[@]} < 2 )); then
   exit 1
 fi
 
+# ── Whitelist-tier filtering ──────────────────────────────────────────────────
+# If COVER_DOMAIN_TIER=whitelist, restrict the rotation pool to domestic .ru
+# domains that remain reachable under ISP whitelist-mode blocking.
+# Operators set this in .env when users report whitelist-mode symptoms.
+COVER_DOMAIN_TIER="${COVER_DOMAIN_TIER:-auto}"
+if [[ "$COVER_DOMAIN_TIER" == "whitelist" ]]; then
+  _wl_filtered=()
+  for _d in "${ROTATABLE_DOMAINS[@]}"; do
+    for _w in "${WHITELIST_SAFE_DOMAINS[@]}"; do
+      if [[ "$_d" == "$_w" ]]; then
+        _wl_filtered+=("$_d")
+        break
+      fi
+    done
+  done
+
+  if (( ${#_wl_filtered[@]} >= 2 )); then
+    ROTATABLE_DOMAINS=("${_wl_filtered[@]}")
+    log_info "cover domain tier: whitelist (${#ROTATABLE_DOMAINS[@]} domestic domains available)"
+  else
+    log_warn "COVER_DOMAIN_TIER=whitelist but only ${#_wl_filtered[@]} whitelist-safe domain(s) in pool — using full pool"
+  fi
+  unset _wl_filtered _d _w
+fi
+
 CURRENT_DOMAIN="${XRAY_SNI}"
-CANDIDATES=()
-for CANDIDATE in "${ROTATABLE_DOMAINS[@]}"; do
-  [[ "$CANDIDATE" != "$CURRENT_DOMAIN" ]] && CANDIDATES+=("$CANDIDATE")
-done
+NEXT_DOMAIN="$(pick_reachable_cover_domain "$CURRENT_DOMAIN" "${ROTATABLE_DOMAINS[@]}")" || true
 
-# Shuffle candidates so each run tries a different order
-SHUFFLED=()
-while (( ${#CANDIDATES[@]} > 0 )); do
-  IDX=$(( RANDOM % ${#CANDIDATES[@]} ))
-  SHUFFLED+=("${CANDIDATES[$IDX]}")
-  CANDIDATES=("${CANDIDATES[@]:0:$IDX}" "${CANDIDATES[@]:$((IDX+1))}")
-done
-
-# Pick the first candidate that passes a TLS handshake on :443
-# Tries TLS 1.3 first; falls back to any TLS if curl/openssl doesn't support 1.3
-check_domain_tls() {
-  local domain="$1"
-  # Prefer TLS 1.3 check (works on Linux with OpenSSL 1.1.1+)
-  if curl --silent --max-time 5 --head "https://${domain}/" \
-    --tlsv1.3 -o /dev/null 2>/dev/null; then
-    return 0
-  fi
-  # Fallback: any successful TLS handshake (covers older curl/LibreSSL)
-  curl --silent --max-time 5 --head "https://${domain}/" \
-    -o /dev/null 2>/dev/null
-}
-
-NEXT_DOMAIN=""
-FAILED_DOMAINS=()
-for CANDIDATE in "${SHUFFLED[@]}"; do
-  if check_domain_tls "$CANDIDATE"; then
-    NEXT_DOMAIN="$CANDIDATE"
-    break
-  fi
-  FAILED_DOMAINS+=("$CANDIDATE")
-done
-
-if [[ -n "${FAILED_DOMAINS[*]:-}" ]]; then
-  log_warn "TLS check failed for: ${FAILED_DOMAINS[*]}"
+if [[ -n "${FAILED_COVER_DOMAINS[*]:-}" ]]; then
+  log_warn "TLS check failed for: ${FAILED_COVER_DOMAINS[*]}"
 fi
 
 if [[ -z "$NEXT_DOMAIN" ]]; then
@@ -98,7 +88,14 @@ fi
 
 XRAY_SNI="$NEXT_DOMAIN"
 XRAY_DEST="${XRAY_SNI}:443"
-VLESS_URI="vless://${XRAY_UUID}@${SERVER_IP}:8443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${XRAY_SNI}&fp=chrome&pbk=${XRAY_PUBLIC_KEY}&sid=${XRAY_SHORT_ID}&type=tcp#VPN"
+_vless_port="443"
+[[ "${XRAY_USE_NGINX_STREAM:-true}" == "false" ]] && _vless_port="8443"
+VLESS_URI="vless://${XRAY_UUID}@${SERVER_IP}:${_vless_port}?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${XRAY_SNI}&fp=chrome&pbk=${XRAY_PUBLIC_KEY}&sid=${XRAY_SHORT_ID}&type=tcp#VPN"
+
+# Recompute WS CDN URI with the new SNI (UUID and CF hostname unchanged).
+if [[ -n "${CF_TUNNEL_HOSTNAME:-}" ]]; then
+  VLESS_WS_URI="vless://${XRAY_UUID}@${CF_TUNNEL_HOSTNAME}:443?type=ws&path=/vpn&security=tls&sni=${CF_TUNNEL_HOSTNAME}#VPN-WS-CF"
+fi
 
 # --- MTProxy FakeTLS fingerprint rotation ---
 CURRENT_MTG_DOMAIN="$MTG_COVER_DOMAIN"
@@ -157,11 +154,6 @@ XRAY_COVER_DOMAINS=${XRAY_COVER_DOMAINS}
 XRAY_ROTATE_MINS=${XRAY_ROTATE_MINS}
 VLESS_URI="${VLESS_URI}"
 
-SS_METHOD=${SS_METHOD}
-SS_PORT=${SS_PORT}
-SS_PASSWORD="${SS_PASSWORD}"
-SS_URI="${SS_URI}"
-
 IKE_PSK="${IKE_PSK}"
 IKE_USER=${IKE_USER}
 IKE_PASSWORD=${IKE_PASSWORD}
@@ -171,6 +163,40 @@ PAGE_TOKEN=${PAGE_TOKEN}
 CREDENTIALS_DOMAIN=${CREDENTIALS_DOMAIN:-}
 CREDENTIALS_WEBROOT=${CREDENTIALS_WEBROOT:-/var/www/vpn}
 NGINX_VHOST_PATH=${NGINX_VHOST_PATH:-}
+VPN_DNS_NAME=${VPN_DNS_NAME:-}
+
+WG_PORT=${WG_PORT:-51820}
+WG_SERVER_PUBLIC_KEY=${WG_SERVER_PUBLIC_KEY:-}
+WG_CLIENT_PRIVATE_KEY=${WG_CLIENT_PRIVATE_KEY:-}
+WG_CLIENT_PUBLIC_KEY=${WG_CLIENT_PUBLIC_KEY:-}
+WG_PSK=${WG_PSK:-}
+WG_CLIENT_IP=${WG_CLIENT_IP:-}
+
+AWG_JC=${AWG_JC:-}
+AWG_JMIN=${AWG_JMIN:-}
+AWG_JMAX=${AWG_JMAX:-}
+AWG_H1=${AWG_H1:-}
+AWG_H2=${AWG_H2:-}
+AWG_H3=${AWG_H3:-}
+AWG_H4=${AWG_H4:-}
+
+HYSTERIA2_PASSWORD=${HYSTERIA2_PASSWORD:-}
+XRAY_USE_NGINX_STREAM=${XRAY_USE_NGINX_STREAM:-true}
+TTL_PROBE_THRESHOLD=${TTL_PROBE_THRESHOLD:-45}
+COVER_DOMAIN_TIER=${COVER_DOMAIN_TIER:-auto}
+
+CF_TUNNEL_TOKEN=${CF_TUNNEL_TOKEN:-}
+CF_TUNNEL_HOSTNAME=${CF_TUNNEL_HOSTNAME:-}
+VLESS_WS_URI="${VLESS_WS_URI:-}"
+
+HYSTERIA2_HOP_PORTS=${HYSTERIA2_HOP_PORTS:-}
+HYSTERIA2_HOP_URI="${HYSTERIA2_HOP_URI:-}"
+SUB_TOKEN=${SUB_TOKEN:-}
+SUB_URL="${SUB_URL:-}"
+TG_BOT_TOKEN=${TG_BOT_TOKEN:-}
+TG_CHAT_ID=${TG_CHAT_ID:-}
+RELAY_HOST=${RELAY_HOST:-}
+DO_API_TOKEN=${DO_API_TOKEN:-}
 EOF
 mv "$TMP_ENV" "$ENV_FILE"
 

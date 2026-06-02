@@ -4,6 +4,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/log.sh
 source "${SCRIPT_DIR}/lib/log.sh"
+# shellcheck source=lib/web-perms.sh
+source "${SCRIPT_DIR}/lib/web-perms.sh"
 
 ENV_FILE="${SCRIPT_DIR}/.env"
 WEBROOT="${1:-/var/www/vpn}"
@@ -66,26 +68,29 @@ esac
 CHECK_MTG_TCP_HTML=$(_shtml "${CHECK_MTG_TCP:-}")
 CHECK_MTG_CTR_HTML=$(_shtml "${CHECK_MTG_CTR:-}")
 CHECK_XRAY_TCP_HTML=$(_shtml "${CHECK_XRAY_TCP:-}")
-CHECK_SS_TCP_HTML=$(_shtml "${CHECK_SS_TCP:-}")
 CHECK_XRAY_CTR_HTML=$(_shtml "${CHECK_XRAY_CTR:-}")
 CHECK_IPSEC_CTR_HTML=$(_shtml "${CHECK_IPSEC_CTR:-}")
 CHECK_WG_CTR_HTML=$(_shtml "${CHECK_WG_CTR:-}")
 export CHECK_OVERALL_CLASS CHECK_OVERALL_LABEL CHECK_TIMESTAMP
 export CHECK_MTG_TCP_HTML CHECK_MTG_CTR_HTML CHECK_XRAY_TCP_HTML
-export CHECK_SS_TCP_HTML CHECK_XRAY_CTR_HTML CHECK_IPSEC_CTR_HTML CHECK_WG_CTR_HTML
+export CHECK_XRAY_CTR_HTML CHECK_IPSEC_CTR_HTML CHECK_WG_CTR_HTML
 
 # Serve the page at $WEBROOT/$PAGE_TOKEN/index.html so the URL is the credential.
 # Anyone with the link can access it; no browser auth dialog needed.
+mkdir -p "$WEBROOT"
 TOKEN_DIR="${WEBROOT}/${PAGE_TOKEN}"
 mkdir -p "$TOKEN_DIR"
-envsubst '${SERVER_IP}${MTG_PORT}${MTG_SECRET}${MTG_COVER_DOMAIN}${MTG_LINK}${MTG_LAST_ROTATED}${XRAY_UUID}${XRAY_PUBLIC_KEY}${XRAY_SHORT_ID}${XRAY_SNI}${VLESS_URI}${XRAY_ROTATION_MESSAGE}${XRAY_LAST_ROTATED}${SS_URI}${SS_PORT}${SS_METHOD}${SS_PASSWORD}${IKE_PSK}${IKE_USER}${IKE_PASSWORD}${IKE_SERVER}${WG_PORT}${WG_SERVER_PUBLIC_KEY}${WG_CLIENT_PRIVATE_KEY}${WG_CLIENT_IP}${WG_PSK}${CHECK_OVERALL_CLASS}${CHECK_OVERALL_LABEL}${CHECK_TIMESTAMP}${CHECK_MTG_TCP_HTML}${CHECK_MTG_CTR_HTML}${CHECK_XRAY_TCP_HTML}${CHECK_SS_TCP_HTML}${CHECK_XRAY_CTR_HTML}${CHECK_IPSEC_CTR_HTML}${CHECK_WG_CTR_HTML}' \
+envsubst '${SERVER_IP}${MTG_PORT}${MTG_SECRET}${MTG_COVER_DOMAIN}${MTG_LINK}${MTG_443_LINK}${MTG_LAST_ROTATED}${XRAY_UUID}${XRAY_PUBLIC_KEY}${XRAY_SHORT_ID}${XRAY_SNI}${VLESS_URI}${VLESS_WS_URI}${HYSTERIA2_HOP_URI}${SUB_URL}${XRAY_ROTATION_MESSAGE}${XRAY_LAST_ROTATED}${IKE_PSK}${IKE_USER}${IKE_PASSWORD}${IKE_SERVER}${WG_PORT}${WG_SERVER_PUBLIC_KEY}${WG_CLIENT_PRIVATE_KEY}${WG_CLIENT_IP}${WG_PSK}${CHECK_OVERALL_CLASS}${CHECK_OVERALL_LABEL}${CHECK_TIMESTAMP}${CHECK_MTG_TCP_HTML}${CHECK_MTG_CTR_HTML}${CHECK_XRAY_TCP_HTML}${CHECK_XRAY_CTR_HTML}${CHECK_IPSEC_CTR_HTML}${CHECK_WG_CTR_HTML}' \
   < "${SCRIPT_DIR}/web/index.html.template" \
   > "${TOKEN_DIR}/index.html"
 
 # ── Strip cards for disabled services ────────────────────────────────────────
 _strip_section() {
   local marker="$1" file="$2"
-  sed -i "/<!-- BEGIN_${marker} -->/,/<!-- END_${marker} -->/d" "$file"
+  local tmp
+  tmp=$(mktemp)
+  sed "/<!-- BEGIN_${marker} -->/,/<!-- END_${marker} -->/d" "$file" > "$tmp"
+  mv "$tmp" "$file"
 }
 
 if ! _profile_enabled mtproxy-mtg && ! _profile_enabled telemt; then
@@ -94,7 +99,6 @@ if ! _profile_enabled mtproxy-mtg && ! _profile_enabled telemt; then
 fi
 if ! _profile_enabled xray; then
   _strip_section "CARD:xray"   "${TOKEN_DIR}/index.html"
-  _strip_section "CARD:ss"     "${TOKEN_DIR}/index.html"
   _strip_section "STATUS:xray" "${TOKEN_DIR}/index.html"
 fi
 if ! _profile_enabled ikev2; then
@@ -124,7 +128,12 @@ AllowedIPs          = 0.0.0.0/0
 Endpoint            = ${SERVER_IP}:${WG_PORT:-51820}
 PersistentKeepalive = 25
 WG_EOF
-  chmod 640 "${TOKEN_DIR}/wg-client.conf"
+  web_access_file "${TOKEN_DIR}/wg-client.conf"
 fi
+
+web_access_dir "${WEBROOT}"
+web_access_dir "${TOKEN_DIR}"
+web_access_file "${TOKEN_DIR}/index.html"
+web_access_file "${TOKEN_DIR}/credentials.js"
 
 log_ok "Credentials page rendered → ${TOKEN_DIR}/index.html"

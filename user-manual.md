@@ -1,13 +1,13 @@
 # Инструкция для пользователя
 
-Четыре инструмента на выбор:
+Три инструмента на выбор:
 
-| | MTProxy | VLESS+Reality | Shadowsocks | IKEv2 |
-|---|---|---|---|---|
-| Что делает | Только Telegram | Весь трафик | Весь трафик | Весь трафик |
-| Приложение | Встроено в Telegram | Нужно отдельное приложение | Нужно отдельное приложение | Встроено в iOS, macOS, Windows |
-| Настройка | Одно нажатие по ссылке | Импорт по ссылке или QR | Импорт по ссылке или QR | По инструкции или профиль |
-| Особенность | Только для Telegram | Самая высокая маскировка | Широкая поддержка | Не нужен сторонний клиент |
+| | MTProxy | VLESS+Reality | IKEv2 |
+|---|---|---|---|
+| Что делает | Только Telegram | Весь трафик | Весь трафик |
+| Приложение | Встроено в Telegram | Нужно отдельное приложение | Встроено в iOS, macOS, Windows |
+| Настройка | Одно нажатие по ссылке | Импорт по ссылке или QR | По инструкции или профиль |
+| Особенность | Только для Telegram | Самая высокая маскировка | Не нужен сторонний клиент |
 
 ---
 
@@ -92,51 +92,7 @@ vless://...@IP:8443?...#MyVPN
 
 ---
 
-## Часть 3 — Shadowsocks (весь трафик, широкая поддержка)
-
-Shadowsocks — альтернатива VLESS с более широкой поддержкой приложений. Используй шифр `2022-blake3-aes-256-gcm` — убедись, что приложение поддерживает именно этот тип.
-
-### Шаг 1 — Установи приложение
-
-| Платформа | Приложение | Где взять |
-|---|---|---|
-| Android | **v2rayNG** | Google Play или [GitHub](https://github.com/2dust/v2rayNG/releases) |
-| Android | **Shadowsocks** | [Google Play](https://play.google.com/store/apps/details?id=com.github.shadowsocks) |
-| iPhone | **Shadowrocket** | App Store (~$3) |
-| iPhone | **Potatso Lite** | App Store (бесплатно) |
-| Windows | **v2rayN** | [GitHub](https://github.com/2dust/v2rayN/releases) |
-| macOS | **Hiddify** | App Store или [GitHub](https://github.com/hiddify/hiddify-app/releases) |
-
-### Шаг 2 — Подключись
-
-Получи от администратора ссылку вида:
-```
-ss://...@IP:8388#MyVPN
-```
-
-**Android (v2rayNG):**
-1. `+` → **Import config from clipboard** или **Scan QR code**
-2. Выбери сервер → запусти
-
-**Android (Shadowsocks):**
-1. `+` → **Scan QR code** или **Import from clipboard**
-2. Выбери профиль → кнопка подключения
-
-**iPhone (Shadowrocket / Potatso Lite):**
-1. Нажми `+` → вставь ссылку или отсканируй QR
-2. Включи тумблер
-
-**Windows (v2rayN):**
-1. **Servers → Add server from clipboard** или сканируй QR
-2. Правой кнопкой → **Set as active**, затем включи системный прокси
-
-**macOS (Hiddify):**
-1. `+` → **Add from clipboard** или **Scan QR code**
-2. Включи соединение
-
----
-
-## Часть 4 — IKEv2/IPSec (весь трафик, встроенный клиент)
+## Часть 3 — IKEv2/IPSec (весь трафик, встроенный клиент)
 
 IKEv2 встроен в iOS, macOS и Windows — стороннее приложение не требуется. Используй данные со страницы с параметрами: **сервер**, **логин**, **пароль** и **Pre-shared key (PSK)**.
 
@@ -190,7 +146,7 @@ IKEv2 встроен в iOS, macOS и Windows — стороннее прило�
 > Add-VpnConnectionTriggerTrustedNetwork -ConnectionName "MyVPN"
 > Set-VpnConnection -Name "MyVPN" -AuthenticationMethod EAP
 > ```
-> Если возникают проблемы — попробуй приложение [strongSwan для Windows](https://www.strongswan.org/) или используй VLESS/Shadowsocks вместо IKEv2.
+> Если возникают проблемы — попробуй приложение [strongSwan для Windows](https://www.strongswan.org/) или используй VLESS вместо IKEv2.
 
 ---
 
@@ -199,5 +155,4 @@ IKEv2 встроен в iOS, macOS и Windows — стороннее прило�
 Если не подключается — напиши тому, кто дал инструкцию.
 
 - **VLESS** перестал работать → нужно обновить ссылку/QR (cover-domain меняется раз в 2 часа)
-- **Shadowsocks** не подключается → убедись, что приложение поддерживает `2022-blake3-aes-256-gcm`
 - **IKEv2** не подключается → проверь, что PSK введён правильно; на iOS/macOS лучше использовать `.mobileconfig`-профиль

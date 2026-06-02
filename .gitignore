@@ -13,3 +13,7 @@ web/index.html
 web/.htpasswd
 rotate-api/target/
 /.idea/
+
+# Angular SSR POC
+ssr-poc/node_modules/
+ssr-poc/dist/
