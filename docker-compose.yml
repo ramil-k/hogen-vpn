@@ -28,6 +28,10 @@ services:
     profiles: [telemt]
     image: ghcr.io/telemt/telemt:latest
     restart: unless-stopped
+    # Upstream image defaults to USER nonroot:nonroot, but this repo keeps the
+    # bind-mounted config at 0600 inside a 0700 directory. Run as root so telemt
+    # can read /etc/telemt/config.toml without weakening host-side permissions.
+    user: "0:0"
     security_opt:
       - no-new-privileges:true
     # Container always listens on port 443 (set in telemt/config.toml).
@@ -38,7 +42,10 @@ services:
       - "127.0.0.1:9091:9091"   # management / link-generation API
     working_dir: /etc/telemt
     volumes:
-      - ./telemt/config.toml:/etc/telemt/config.toml:ro
+      # Mount the whole telemt/ dir (not just config.toml:ro) so telemt can write
+      # its beobachten.txt state snapshot alongside the config file.
+      # Container root FS is still read-only via read_only: true.
+      - ./telemt:/etc/telemt
     tmpfs:
       - /run:rw,mode=0755,size=8m   # writable scratch space for tls_front_dir cache
     environment:
@@ -54,11 +61,9 @@ services:
         soft: 65536
         hard: 262144
     healthcheck:
-      test: ["CMD-SHELL", "ss -tlnp | grep -q ':443 '"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 20s
+      # telemt image is distroless (no /bin/sh) — CMD-SHELL is not available.
+      # Health is monitored externally via the management API: :9091/v1/health
+      disable: true
 
   ipsec:
     profiles: [ikev2]
@@ -112,47 +117,46 @@ services:
     profiles: [xray]
     image: ghcr.io/xtls/xray-core:26.3.27
     restart: unless-stopped
+    # render-xray-config.sh writes xray/config.json as 0600 inside a 0700
+    # directory because it contains the REALITY private key and SS password.
+    # Run as root so Xray can read the bind-mounted config without weakening
+    # host-side file permissions.
+    user: "0:0"
     security_opt:
       - no-new-privileges:true
     ports:
-      - "8443:8443"
-      - "8388:8388/tcp"
-      - "8388:8388/udp"
+      - "127.0.0.1:8443:8443"
+    expose:
+      - "8080"    # VLESS+WS inbound — internal only, reachable by cloudflared via docker network
     volumes:
       - ./xray/config.json:/etc/xray/config.json:ro
     command: run -c /etc/xray/config.json
     healthcheck:
-      test: ["CMD-SHELL", "ss -tlnp | grep -q ':8443 '"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+      disable: true  # xray-core is distroless (no /bin/sh); service health verified externally
 
   wireguard:
     profiles: [wireguard]
-    image: lscr.io/linuxserver/wireguard:latest
+    # AmneziaWG — WireGuard with obfuscated handshake. Jc junk packets prepended
+    # before each handshake + random H1-H4 magic bytes replace WireGuard's fixed
+    # 0x01-0x04 first-byte values that TSPU DPI fingerprint rules target.
+    image: ghcr.io/amnezia-vpn/amneziawg-docker:latest
     restart: unless-stopped
     cap_add:
       - NET_ADMIN
       - SYS_MODULE
-    environment:
-      PUID: "1000"
-      PGID: "1000"
-      TZ: "Etc/UTC"
     ports:
       - "${WG_PORT:-51820}:${WG_PORT:-51820}/udp"
       - "127.0.0.1:10086:10086"      # WGDashboard web UI (nginx proxies /wg-dash/)
     volumes:
-      - ./wireguard/wg0.conf:/config/wg_confs/wg0.conf:ro
+      - ./wireguard/wg0.conf:/etc/wireguard/wg0.conf:ro
       - /lib/modules:/lib/modules:ro
     sysctls:
       - net.ipv4.conf.all.src_valid_mark=1
       - net.ipv4.ip_forward=1
     healthcheck:
-      # Verify wg0 is up AND bound to the expected listen port.
-      # "listening port: <port>" only appears when wg-quick completed successfully;
-      # a plain "ip link show wg0" would pass even on a half-initialised interface.
-      test: ["CMD-SHELL", "wg show wg0 2>/dev/null | grep -q 'listening port: ${WG_PORT:-51820}'"]
+      # AWG provides both `awg` and `wg` binaries; `awg show` verifies
+      # junk-parameter state in addition to the standard interface status.
+      test: ["CMD-SHELL", "awg show wg0 2>/dev/null | grep -q 'listening port: ${WG_PORT:-51820}'"]
       interval: 30s
       timeout: 10s
       retries: 3
@@ -179,6 +183,52 @@ services:
       - no-new-privileges:true
     healthcheck:
       test: ["CMD-SHELL", "ss -tlnp | grep -q ':10086 '"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  hysteria2:
+    profiles: [hysteria2]
+    # Hysteria2 — QUIC/HTTP3 masquerade tunnel. UDP 443.
+    # TCP 443 (nginx stream) and UDP 443 (hysteria2) are independent sockets — no conflict.
+    # masquerade.proxy.url makes the server respond to plain HTTPS GETs with real
+    # proxied content → looks identical to an HTTP/3 CDN edge to DPI.
+    image: ghcr.io/apernet/hysteria:app-latest
+    restart: unless-stopped
+    ports:
+      - "443:443/udp"
+    volumes:
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - ./hysteria/config.yaml:/etc/hysteria/config.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "ss -ulnp | grep -q ':443 '"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 20s
+
+  cloudflared:
+    profiles: [cftunnel]
+    # Cloudflare Zero Trust tunnel daemon. Connects outbound to Cloudflare edge
+    # and receives VLESS+WS traffic forwarded to http://xray:8080 internally.
+    # No inbound ports needed — tunnel is established by the daemon, not by
+    # accepting connections. CF_TUNNEL_TOKEN is obtained from the Cloudflare Zero
+    # Trust dashboard (Networks → Tunnels → Create tunnel → Copy token).
+    # In the CF dashboard, add a public-hostname ingress rule pointing to
+    # http://xray:8080 for the tunnel's public hostname.
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    user: "65534:65534"       # nobody:nobody — cloudflared doesn't need root
+    security_opt:
+      - no-new-privileges:true
+    command: tunnel --no-autoupdate run --token ${CF_TUNNEL_TOKEN}
+    depends_on:
+      xray:
+        condition: service_healthy
+    healthcheck:
+      # cloudflared exposes a metrics server on :2000/ready (JSON {"status":"ok"})
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:2000/ready 2>/dev/null | grep -q ok"]
       interval: 30s
       timeout: 10s
       retries: 3
