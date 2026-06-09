@@ -1,4 +1,5 @@
 .env
 .deploy.env
 telemt/config.toml
+tg-relay/config.json
 /.idea/
