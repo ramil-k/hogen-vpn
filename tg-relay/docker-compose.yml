@@ -1,0 +1,14 @@
+# Telegram egress relay (Shadowsocks-2022). Runs on a host that can reach Telegram; an
+# upstream proxy edge in a Telegram-filtering network routes Telegram traffic here.
+#
+# Deploys to /opt/tg-proxy. Reachable ONLY from the edge — ufw must allow 8443 tcp+udp
+# from the edge IP only (see README). UDP is required for Telegram voice/video calls.
+services:
+  tg-relay:
+    image: ghcr.io/xtls/xray-core:latest
+    container_name: tg-proxy
+    restart: unless-stopped
+    network_mode: host          # bind 0.0.0.0:8443 directly; ufw restricts to the edge IP
+    volumes:
+      - ./config.json:/cfg/config.json:ro   # generated from config.json.example (gitignored)
+    command: ["run", "-c", "/cfg/config.json"]

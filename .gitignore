@@ -1,5 +1,5 @@
 .env
-mtg/config.toml
-xray/config.json
-web/index.html
-web/.htpasswd
+.deploy.env
+telemt/config.toml
+tg-relay/config.json
+/.idea/

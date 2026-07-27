@@ -1,120 +1,96 @@
 #!/usr/bin/env bash
+# generate-secrets.sh — generate telemt MTProxy credentials.
+#
+# Usage:
+#   ./generate-secrets.sh <SERVER_IP> [options]
+#
+# Options:
+#   --force     Remove existing .env and regenerate all secrets.
+#               WARNING: breaks all connected Telegram proxy clients.
+#   --dry-run   Preview what would happen without writing any files.
 set -euo pipefail
 
-SERVER_IP="${1:-}"
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib/log.sh
+source "${SCRIPT_DIR}/lib/log.sh"
+
+SERVER_IP=""
+FORCE=false
+DRY_RUN=false
+
+for arg in "$@"; do
+  case "$arg" in
+    --force)   FORCE=true ;;
+    --dry-run) DRY_RUN=true ;;
+    -*)
+      echo "Usage: $0 <SERVER_IP> [--force] [--dry-run]" >&2
+      exit 1
+      ;;
+    *)
+      [[ -z "$SERVER_IP" ]] && SERVER_IP="$arg"
+      ;;
+  esac
+done
+
 if [[ -z "$SERVER_IP" ]]; then
-  echo "Usage: ./generate-secrets.sh <SERVER_IP>"
-  echo "Example: ./generate-secrets.sh 1.2.3.4"
+  echo "Usage: $0 <SERVER_IP> [--force] [--dry-run]"
+  echo ""
+  echo "  --force     Remove existing .env and regenerate all secrets."
+  echo "              WARNING: breaks all connected Telegram proxy clients."
+  echo "  --dry-run   Preview what would happen without writing any files."
+  echo "Example: $0 139.59.135.189"
   exit 1
 fi
 
-if [[ -f .env ]]; then
-  echo "ERROR: .env already exists. Delete it first to regenerate secrets."
-  exit 1
+if [[ -f "${SCRIPT_DIR}/.env" ]]; then
+  if [[ "$FORCE" == true ]]; then
+    if [[ "$DRY_RUN" == true ]]; then
+      log_warn "[dry-run] Would remove existing .env and regenerate all secrets."
+    else
+      log_warn "--force: removing existing .env — all secrets will be regenerated."
+      log_warn "All connected clients will need to re-import credentials."
+      rm -f "${SCRIPT_DIR}/.env"
+    fi
+  elif [[ "$DRY_RUN" == false ]]; then
+    log_error ".env already exists. Delete it first, or run: $0 --force $SERVER_IP"
+    log_info  "To regenerate telemt secrets only: ./setup-telemt.sh --force"
+    exit 1
+  fi
 fi
 
-command -v docker >/dev/null 2>&1 || { echo "ERROR: docker is not installed"; exit 1; }
+if [[ "$DRY_RUN" == false ]]; then
+  command -v docker  >/dev/null 2>&1 || { log_error "docker is not installed"; exit 1; }
+fi
 
-echo "Pulling images..."
-docker pull nineseconds/mtg:2 --quiet >/dev/null
-docker pull ghcr.io/xtls/xray-core --quiet >/dev/null
+_SETUP_FLAGS=()
+[[ "$FORCE"    == true ]] && _SETUP_FLAGS+=(--force)
+[[ "$DRY_RUN"  == true ]] && _SETUP_FLAGS+=(--dry-run)
 
-echo "Generating MTProxy secret..."
-mkdir -p mtg
-MTG_SECRET=$(docker run --rm nineseconds/mtg:2 generate-secret google.com)
-cat > mtg/config.toml <<EOF
-secret = "${MTG_SECRET}"
-bind-to = "0.0.0.0:3128"
-EOF
+if [[ "$DRY_RUN" == true ]]; then
+  log_info "[dry-run] Would write .env:"
+  log_info "           SERVER_IP=${SERVER_IP}"
+  log_info "           COMPOSE_PROFILES=telemt"
+  log_info "[dry-run] Would run: setup-telemt.sh"
+  log_ok   "Dry-run complete — no files written."
+  exit 0
+fi
 
-echo "Generating VLESS credentials..."
-XRAY_UUID=$(cat /proc/sys/kernel/random/uuid)
-XRAY_KEYPAIR=$(docker run --rm ghcr.io/xtls/xray-core x25519)
-XRAY_PRIVATE_KEY=$(echo "$XRAY_KEYPAIR" | awk '/^PrivateKey:/{print $2}')
-XRAY_PUBLIC_KEY=$(echo "$XRAY_KEYPAIR"  | awk '/^Password/{print $NF}')
-XRAY_SHORT_ID=$(openssl rand -hex 8)
-XRAY_SNI="www.microsoft.com"
-XRAY_DEST="www.microsoft.com:443"
+log_info "Pulling telemt image..."
+docker pull --quiet ghcr.io/telemt/telemt:latest >/dev/null
 
-echo "Generating page credentials..."
-PAGE_USER="admin"
-PAGE_PASSWORD=$(openssl rand -base64 12 | tr -d '/+=' | head -c 16)
+printf 'SERVER_IP=%s\n'        "$SERVER_IP" > "${SCRIPT_DIR}/.env"
+printf 'COMPOSE_PROFILES=%s\n' "telemt"     >> "${SCRIPT_DIR}/.env"
+chmod 600 "${SCRIPT_DIR}/.env"
 
-MTG_PORT=2083
+"${SCRIPT_DIR}/setup-telemt.sh" ${_SETUP_FLAGS[@]+"${_SETUP_FLAGS[@]}"}
 
-# Composite connection strings
-MTG_LINK="https://t.me/proxy?server=${SERVER_IP}&port=${MTG_PORT}&secret=${MTG_SECRET}"
-VLESS_URI="vless://${XRAY_UUID}@${SERVER_IP}:8443?encryption=none&flow=xtls-rprx-vision&security=reality&sni=${XRAY_SNI}&fp=chrome&pbk=${XRAY_PUBLIC_KEY}&sid=${XRAY_SHORT_ID}&type=tcp#VPN"
+set -a; source "${SCRIPT_DIR}/.env"; set +a
 
-# Write .env
-cat > .env <<EOF
-SERVER_IP=${SERVER_IP}
-
-MTG_SECRET=${MTG_SECRET}
-MTG_PORT=${MTG_PORT}
-MTG_LINK="${MTG_LINK}"
-
-XRAY_UUID=${XRAY_UUID}
-XRAY_PRIVATE_KEY=${XRAY_PRIVATE_KEY}
-XRAY_PUBLIC_KEY=${XRAY_PUBLIC_KEY}
-XRAY_SHORT_ID=${XRAY_SHORT_ID}
-XRAY_SNI=${XRAY_SNI}
-VLESS_URI="${VLESS_URI}"
-
-PAGE_USER=${PAGE_USER}
-PAGE_PASSWORD=${PAGE_PASSWORD}
-EOF
-
-# Write xray config
-mkdir -p xray
-cat > xray/config.json <<EOF
-{
-    "log": { "loglevel": "warning" },
-    "inbounds": [
-        {
-            "listen": "0.0.0.0",
-            "port": 8443,
-            "protocol": "vless",
-            "settings": {
-                "clients": [
-                    {
-                        "id": "${XRAY_UUID}",
-                        "flow": "xtls-rprx-vision"
-                    }
-                ],
-                "decryption": "none"
-            },
-            "streamSettings": {
-                "network": "tcp",
-                "security": "reality",
-                "realitySettings": {
-                    "show": false,
-                    "dest": "${XRAY_DEST}",
-                    "serverNames": ["${XRAY_SNI}"],
-                    "privateKey": "${XRAY_PRIVATE_KEY}",
-                    "shortIds": ["${XRAY_SHORT_ID}"],
-                    "maxTimeDiff": 60000
-                }
-            },
-            "sniffing": {
-                "enabled": true,
-                "destOverride": ["http", "tls", "quic"]
-            }
-        }
-    ],
-    "outbounds": [
-        { "protocol": "freedom", "tag": "direct" },
-        { "protocol": "blackhole", "tag": "block" }
-    ]
-}
-EOF
-
-echo ""
-echo "Done. Files written:"
-echo "  .env              — all credentials"
-echo "  mtg/config.toml   — MTProxy config"
-echo "  xray/config.json  — VLESS config"
-echo ""
-echo "Credentials page login:  ${PAGE_USER} / ${PAGE_PASSWORD}"
-echo ""
-echo "Next: ./setup-nginx.sh && docker compose up -d"
+log_ok ""
+log_ok "Done. Files written:"
+log_ok "  .env                 — credentials (COMPOSE_PROFILES=telemt)"
+log_ok "  telemt/config.toml   — telemt MTProxy config"
+log_ok ""
+log_ok "MTProxy cover domain:  ${MTG_COVER_DOMAIN}"
+log_ok ""
+log_info "Next: docker compose up -d"
