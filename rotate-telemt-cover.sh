@@ -89,6 +89,20 @@ printf 'MTG_LINK="%s"\n'         "$NEW_LINK"        >> "$TMP_ENV"
 printf 'MTG_443_LINK="%s"\n'     "$NEW_443_LINK"    >> "$TMP_ENV"
 mv "$TMP_ENV" "$ENV_FILE"
 
-"${SCRIPT_DIR}/render-credentials-page.sh" "${CREDENTIALS_WEBROOT:-/var/www/vpn}"
+# Rotation is COMPLETE at this point — .env is written and telemt restarted.
+# render-credentials-page.sh belonged to the web stack removed in 3156204 and
+# is no longer shipped, so on any host deployed since then this call fails and,
+# under `set -e`, takes the whole script down with it. The observable effect was
+# a unit that did its job and still reported failure: measured on the gate
+# 2026-07-27, vpn-mtg-rotate exited 127 on every run while the cover domain
+# rotated correctly, and .last_mtg_rotation below was never written, so the
+# rotation timestamp silently stopped tracking. Treat the page render as the
+# optional post-step it now is.
+if [[ -x "${SCRIPT_DIR}/render-credentials-page.sh" ]]; then
+	"${SCRIPT_DIR}/render-credentials-page.sh" "${CREDENTIALS_WEBROOT:-/var/www/vpn}"
+else
+	log_warn "render-credentials-page.sh not present — skipping credentials page render"
+fi
+
 date '+%Y-%m-%d %H:%M %Z' > "${SCRIPT_DIR}/.last_mtg_rotation"
 log_ok "Telemt cover domain: ${CURRENT} → ${NEXT}"
